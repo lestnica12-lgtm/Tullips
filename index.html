@@ -115,13 +115,15 @@ input:focus, textarea:focus, select:focus { border-color: var(--primary); }
 .order-card .phone-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--font-size-sm); }
 .order-card .phone-link { color: var(--info); text-decoration: none; }
 .order-card .messengers { display: flex; gap: 4px; }
-.msg-btn { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg-hover); }
+.msg-btn { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--bg-hover); transition: box-shadow var(--transition); }
 .msg-btn:hover { background: var(--border); }
 .msg-btn.wa { color: #25D366; }
 .msg-btn.tg { color: #229ED9; }
 .msg-btn.vk { color: #4C75A3; }
 .msg-btn.max { color: #7B68EE; }
 .msg-btn.mail { color: var(--text-muted); }
+/* Выделение выбранного мессенджера */
+.msg-btn.selected-contact { box-shadow: 0 0 0 2px var(--primary); background: rgba(47,125,91,0.15); }
 .order-card .bouquets-summary { font-size: var(--font-size-sm); color: var(--text-muted); line-height: 1.4; }
 .order-card .date-line { font-size: var(--font-size-sm); color: var(--text-muted); }
 .order-card .status-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 4px; }
@@ -329,9 +331,15 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
       <table class="xls-preview" id="xls-preview-table"><thead></thead><tbody></tbody></table>
     </div>
     <div class="mt-16">
-      <h3 style="font-size:var(--font-size-lg);color:var(--primary)">Остатки сортов на момент экспорта</h3>
+      <h3 style="font-size:var(--font-size-lg);color:var(--primary)">Сводка по сортам</h3>
       <div class="table-wrap">
         <table class="xls-preview" id="xls-remains-table"><thead></thead><tbody></tbody></table>
+      </div>
+    </div>
+    <div class="mt-16">
+      <h3 style="font-size:var(--font-size-lg);color:var(--primary)">Доставка</h3>
+      <div class="table-wrap">
+        <table class="xls-preview" id="xls-delivery-table"><thead></thead><tbody></tbody></table>
       </div>
     </div>
   </section>
@@ -709,10 +717,18 @@ function orderStatuses(o) {
   return res;
 }
 function bouquetSummary(o) {
+  const bouquets = o.bouquets || [];
+  if (!bouquets.length) return '';
+  const first = bouquets[0];
+  const allSameDate = bouquets.every(b => b.date === first.date && b.time === first.time);
   const parts = [];
-  (o.bouquets || []).forEach((b, i) => {
+  bouquets.forEach((b, i) => {
     const sorts = (b.sorts || []).map(s => { const sortName = State.sorts[s.sortId]?.name || s.sortName || '--'; return sortName + '×' + s.qty; }).join(', ');
-    parts.push('Букет ' + (i + 1) + ': ' + (sorts || '--') + ' (' + (b.packaging || '--') + ')');
+    let line = 'Букет ' + (i + 1) + ': ' + (sorts || '--') + ' (' + (b.packaging || '--') + ')';
+    if (!allSameDate && (b.date || b.time)) {
+      line += ` [📅 ${b.date ? formatDateForDisplay(b.date) : '--'}${b.time ? ' ⏰ ' + b.time : ''}]`;
+    }
+    parts.push(line);
   });
   return parts.join('; ');
 }
@@ -727,11 +743,32 @@ function safeClick(fn) {
   };
 }
 
+function contactClassFor(o, kind) {
+  const map = { wa: 'WhatsApp', tg: 'Telegram', vk: 'VK', max: 'Max', mail: 'Почта' };
+  return o && o.contactSource === map[kind] ? ' selected-contact' : '';
+}
+
 function makeCardEl(o) {
   const st = orderStatuses(o);
   const card = document.createElement('div');
   card.className = 'order-card'; card.dataset.id = o.id;
   const phone = normalizePhone(o.phone || '');
+  let footerDateHtml = '--';
+  const bouquets = o.bouquets || [];
+  if (bouquets.length > 0) {
+    const first = bouquets[0];
+    const allSameDate = bouquets.every(b => b.date === first.date && b.time === first.time);
+    if (allSameDate) {
+      footerDateHtml = `📅 ${first.date ? formatDateForDisplay(first.date) : '--'} ${first.time ? '⏰ ' + escHtml(first.time) : ''}`;
+    } else {
+      footerDateHtml = `📅 Разные даты (см. выше)`;
+    }
+  }
+  const selWa = contactClassFor(o, 'wa');
+  const selTg = contactClassFor(o, 'tg');
+  const selVk = contactClassFor(o, 'vk');
+  const selMax = contactClassFor(o, 'max');
+  const selMail = contactClassFor(o, 'mail');
   card.innerHTML = `
     <div class="card-top">
       <div class="order-num">№ ${escHtml(String(o.orderNumber))}</div>
@@ -741,11 +778,15 @@ function makeCardEl(o) {
     <div class="phone-row">
       <a class="phone-link" href="tel:${escHtml(phone)}">${escHtml(o.phone || '--')}</a>
       <div class="messengers">
-        <button class="msg-btn wa" title="WhatsApp"><i class="fa-brands fa-whatsapp"></i></button><button class="msg-btn tg" title="Telegram"><i class="fa-brands fa-telegram"></i></button><button class="msg-btn vk" title="VK"><i class="fa-brands fa-vk"></i></button><button class="msg-btn max" title="Max"><i class="fa-solid fa-comment-dots"></i></button><button class="msg-btn mail" title="Email"><i class="fa-solid fa-envelope"></i></button>
+        <button class="msg-btn wa${selWa}" title="WhatsApp"><i class="fa-brands fa-whatsapp"></i></button>
+        <button class="msg-btn tg${selTg}" title="Telegram"><i class="fa-brands fa-telegram"></i></button>
+        <button class="msg-btn vk${selVk}" title="VK"><i class="fa-brands fa-vk"></i></button>
+        <button class="msg-btn max${selMax}" title="Max"><i class="fa-solid fa-comment-dots"></i></button>
+        <button class="msg-btn mail${selMail}" title="Почта"><i class="fa-solid fa-envelope"></i></button>
       </div>
     </div>
     <div class="bouquets-summary">${escHtml(bouquetSummary(o))}</div>
-    <div class="date-line">📅 ${o.bouquets?.[0]?.date ? formatDateForDisplay(o.bouquets[0].date) : '--'} ${o.bouquets?.[0]?.time ? '⏰ ' + escHtml(o.bouquets[0].time) : ''}</div>
+    <div class="date-line">${footerDateHtml}</div>
     <div class="status-row">
       <button class="status-btn" data-status="assembled" data-state="${st.assembled}">Собран</button>
       <button class="status-btn" data-status="issued" data-state="${st.issued}">Выдан</button>
@@ -915,67 +956,486 @@ function renderDelivery() {
     wrap.appendChild(block);
   });
 }
+// -------------------------------------------------------------------
+// ЛОГИКА ДЛЯ EXCEL — 3 ЛИСТА: «Учёт», «Сводка по сортам», «Доставка»
+// -------------------------------------------------------------------
 
-function buildExcelRows() {
-  const rows = [];
-  allOrdersSorted().forEach(o => {
-    (o.bouquets || []).forEach((b, bi) => {
-      (b.sorts || []).forEach((s) => {
-        const sortName = State.sorts[s.sortId]?.name || s.sortName || '';
-        rows.push({ '№ заказа': String(o.orderNumber), 'Букет': bi + 1, 'ФИО': o.fio || '', 'Телефон': o.phone || '', 'Сорт': sortName, 'Количество': s.qty, 'Упаковка': b.packaging || '', 'Дата': formatDateForDisplay(b.date), 'Время': b.time || '', 'Доставка': b.delivery === 'yes' ? 'Да' : 'Нет', 'Адрес': b.address || '', 'Собран': b.assembled || 'no', 'Выдан': b.issued || 'no', 'Оплачен': b.paid || 'no', 'Сумма': o.sum || '' });
+function daysUntil(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr + 'T00:00:00');
+  if (isNaN(d.getTime())) return '';
+  const today = new Date(); today.setHours(0,0,0,0);
+  return Math.round((d - today) / 86400000);
+}
+
+function usedSortQty(sortId) {
+  let used = 0;
+  Object.values(State.orders).forEach(o => {
+    (o.bouquets || []).forEach(b => {
+      (b.sorts || []).forEach(sr => {
+        if (sr.sortId === sortId) used += Number(sr.qty) || 0;
       });
     });
   });
+  return used;
+}
 
-  const remains = buildRemainsRows();
-  if (remains.length) {
-    rows.push({});
-    rows.push({ '№ заказа': 'ОСТАТКИ СОРТОВ НА МОМЕНТ ЭКСПОРТА' });
-    remains.forEach(r => {
-      rows.push({
-        '№ заказа': '',
-        'Букет': '',
-        'ФИО': '',
-        'Телефон': '',
-        'Сорт': r['Сорт'],
-        'Количество': r['Всего'],
-        'Упаковка': '',
-        'Дата': '',
-        'Время': '',
-        'Доставка': '',
-        'Адрес': '',
-        'Собран': '',
-        'Выдан': '',
-        'Оплачен': r['Брак'],
-        'Сумма': r['Остаток']
+const MONTHS_RU = ['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек'];
+function makeOrderId(phone, dateStr, rowNum) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  let dd = '', mmm = '';
+  if (dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    if (!isNaN(d.getTime())) { dd = String(d.getDate()).padStart(2,'0'); mmm = MONTHS_RU[d.getMonth()] || ''; }
+  }
+  return `З${digits}-${dd}${mmm}-${rowNum}`;
+}
+
+function buildAccountingSheet() {
+  const orders = allOrdersSorted();
+  const aoa = [];
+  const merges = [];
+
+  const headers = [
+    'заказ', 'ФИО', 'телефон', 'кол-во букетов', 'сорт тюльпана', 'состав букета',
+    'упаковка', 'дата выдачи', 'Дней до выдачи', 'время выдачи', 'доставка', 'адрес',
+    'собран', 'выдан', 'оплачен', 'сумма', 'ID заказа'
+  ];
+  aoa.push(headers);
+  let currentRow = 1;
+
+  orders.forEach(o => {
+    const bouquets = (o.bouquets || []);
+    if (bouquets.length === 0) {
+      aoa.push([
+        String(o.orderNumber), o.fio || '', o.phone || '',
+        1, '', '', '', '', '', '', '', '',
+        '', '', '', o.sum || '', makeOrderId(o.phone, '', currentRow + 1)
+      ]);
+      currentRow++;
+      return;
+    }
+
+    const orderStartRow = currentRow;
+
+    bouquets.forEach((b, bi) => {
+      const sorts = (b.sorts || []).filter(s => s.sortId && Number(s.qty) > 0);
+      const sortsToIterate = sorts.length > 0 ? sorts : [{ sortId: '', qty: '' }];
+      const bouquetStartRow = currentRow;
+
+      sortsToIterate.forEach((s, si) => {
+        const sortName = s.sortId ? (State.sorts[s.sortId]?.name || '') : '';
+        const rowNum = currentRow + 1;
+        
+        // Логика: заказ и букет пишем ТОЛЬКО в первую строку
+        const isFirstRowOfOrder = (bi === 0 && si === 0);
+        const isFirstRowOfBouquet = (si === 0);
+
+        aoa.push([
+          isFirstRowOfOrder ? String(o.orderNumber) : '',
+          isFirstRowOfOrder ? (o.fio || '') : '',
+          isFirstRowOfOrder ? (o.phone || '') : '',
+          isFirstRowOfBouquet ? (Number(b.qty) || 1) : '',
+          sortName,
+          (Number(s.qty) || ''), // Количество сорта пишется ВСЕГДА
+          isFirstRowOfBouquet ? (b.packaging || '') : '',
+          isFirstRowOfBouquet ? (b.date ? formatDateForDisplay(b.date) : '') : '',
+          isFirstRowOfBouquet ? daysUntil(b.date) : '',
+          isFirstRowOfBouquet ? (b.time || '') : '',
+          isFirstRowOfBouquet ? (b.delivery === 'yes' ? 'да' : 'нет') : '',
+          isFirstRowOfBouquet ? (b.address || '') : '',
+          isFirstRowOfBouquet ? (b.assembled === 'yes' ? 'да' : 'нет') : '',
+          isFirstRowOfBouquet ? (b.issued === 'yes' ? 'да' : 'нет') : '',
+          isFirstRowOfBouquet ? (b.paid === 'yes' ? 'да' : 'нет') : '',
+          isFirstRowOfOrder ? (o.sum || '') : '',
+          isFirstRowOfOrder ? makeOrderId(o.phone, b.date, rowNum) : ''
+        ]);
+        currentRow++;
+      });
+
+      const bouquetRows = sortsToIterate.length;
+      if (false && bouquetRows > 1) {
+        [3, 6, 7, 8, 9, 10, 11, 12, 13, 14].forEach(c => {
+          merges.push({ s: { r: bouquetStartRow, c }, e: { r: bouquetStartRow + bouquetRows - 1, c } });
+        });
+      }
+    });
+
+    if (false && bouquets.length > 1) {
+      [0, 1, 2, 15, 16].forEach(c => {
+        merges.push({ s: { r: orderStartRow, c }, e: { r: currentRow - 1, c } });
+      });
+    }
+  });
+
+  return { aoa, merges };
+}
+
+function buildSortsSummaryRows() {
+  const rows = [];
+  const sortsArr = Object.entries(State.sorts).map(([id, s]) => ({ id, ...s }));
+  sortsArr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ru'));
+  sortsArr.forEach(s => {
+    const total = Number(s.total) || 0;
+    const defect = Number(s.defect) || 0;
+    const used = usedSortQty(s.id);
+    const remain = Math.max(0, total - defect - used);
+    rows.push({ 'Сорт': s.name || '—', 'Всего': total, 'Использовано': used, 'Остаток': remain });
+  });
+  return rows;
+}
+
+function buildDeliveryRows() {
+  const byDate = {};
+  Object.values(State.orders).forEach(o => {
+    (o.bouquets || []).forEach(b => {
+      if (b.delivery === 'yes' && b.date) {
+        if (!byDate[b.date]) byDate[b.date] = new Set();
+        byDate[b.date].add(String(o.orderNumber));
+      }
+    });
+  });
+  const dates = Object.keys(byDate).sort();
+  return dates.map(d => ({
+    'Дата': formatDateForDisplay(d),
+    'Заказы (с доставкой)': Array.from(byDate[d]).sort((a, b) => cmpOrderNum(a, b)).join(', ')
+  }));
+}
+
+function buildExcelData() { return buildAccountingSheet(); }
+
+function renderExcel() {
+  // Таблица 1: Учёт
+  const { aoa } = buildExcelData();
+  const pt = document.getElementById('xls-preview-table');
+  if (pt) {
+    const head = pt.querySelector('thead'); const body = pt.querySelector('tbody');
+    head.innerHTML = ''; body.innerHTML = '';
+    if (aoa.length > 0) {
+      const trHead = document.createElement('tr');
+      aoa[0].forEach(colName => { const th = document.createElement('th'); th.textContent = colName; trHead.appendChild(th); });
+      head.appendChild(trHead);
+      aoa.slice(1, 101).forEach(rowData => {
+        const tr = document.createElement('tr');
+        rowData.forEach(cell => { const td = document.createElement('td'); td.textContent = cell; tr.appendChild(td); });
+        body.appendChild(tr);
+      });
+    }
+  }
+
+  // Таблица 2: Сводка по сортам
+  const rem = document.getElementById('xls-remains-table');
+  if (rem) {
+    const head = rem.querySelector('thead'); const body = rem.querySelector('tbody');
+    head.innerHTML = ''; body.innerHTML = '';
+    const rows2 = buildSortsSummaryRows();
+    if (rows2.length) {
+      const cols = Object.keys(rows2[0]);
+      const tr = document.createElement('tr');
+      cols.forEach(c => { const th = document.createElement('th'); th.textContent = c; tr.appendChild(th); });
+      head.appendChild(tr);
+      rows2.forEach(r => {
+        const trr = document.createElement('tr');
+        cols.forEach(c => { const td = document.createElement('td'); td.textContent = r[c]; trr.appendChild(td); });
+        body.appendChild(trr);
+      });
+    } else {
+      body.innerHTML = '<tr><td colspan="4" class="text-muted">Сортов пока нет.</td></tr>';
+    }
+  }
+
+  // Таблица 3: Доставка
+  const dlv = document.getElementById('xls-delivery-table');
+  if (dlv) {
+    const head = dlv.querySelector('thead'); const body = dlv.querySelector('tbody');
+    head.innerHTML = ''; body.innerHTML = '';
+    const rows3 = buildDeliveryRows();
+    if (rows3.length) {
+      const cols = Object.keys(rows3[0]);
+      const tr = document.createElement('tr');
+      cols.forEach(c => { const th = document.createElement('th'); th.textContent = c; tr.appendChild(th); });
+      head.appendChild(tr);
+      rows3.forEach(r => {
+        const trr = document.createElement('tr');
+        cols.forEach(c => { const td = document.createElement('td'); td.textContent = r[c]; trr.appendChild(td); });
+        body.appendChild(trr);
+      });
+    } else {
+      body.innerHTML = '<tr><td colspan="2" class="text-muted">Доставок пока нет.</td></tr>';
+    }
+  }
+}
+
+function buildWorkbook() {
+  if (!window.XLSX) { toast('Excel-библиотека ещё загружается', 'warn'); return null; }
+  const wb = XLSX.utils.book_new();
+
+  const { aoa, merges } = buildAccountingSheet();
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = merges;
+  ws['!cols'] = [
+    { wch: 10 }, { wch: 25 }, { wch: 15 }, { wch: 12 }, { wch: 18 }, { wch: 12 },
+    { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 22 },
+    { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 12 }, { wch: 22 }
+  ];
+
+  // Принудительное выравнивание по верхнему краю для Учёта
+  Object.keys(ws).forEach(cell => {
+    if (cell[0] !== '!') {
+      if (!ws[cell].s) ws[cell].s = {};
+      ws[cell].s.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+    }
+  });
+  XLSX.utils.book_append_sheet(wb, ws, 'Учёт');
+
+  const ws2 = XLSX.utils.json_to_sheet(buildSortsSummaryRows());
+  ws2['!cols'] = [{ wch: 22 }, { wch: 10 }, { wch: 14 }, { wch: 10 }];
+  // Принудительное выравнивание по верхнему краю для Сводки
+  Object.keys(ws2).forEach(cell => {
+    if (cell[0] !== '!') { if (!ws2[cell].s) ws2[cell].s = {}; ws2[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; }
+  });
+  XLSX.utils.book_append_sheet(wb, ws2, 'Сводка по сортам');
+
+  const ws3 = XLSX.utils.json_to_sheet(buildDeliveryRows());
+  ws3['!cols'] = [{ wch: 14 }, { wch: 60 }];
+  // Принудительное выравнивание по верхнему краю для Доставки
+  Object.keys(ws3).forEach(cell => {
+    if (cell[0] !== '!') { if (!ws3[cell].s) ws3[cell].s = {}; ws3[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; }
+  });
+  XLSX.utils.book_append_sheet(wb, ws3, 'Доставка');
+
+  return wb;
+}
+
+function downloadExcel() {
+  const wb = buildWorkbook(); if (!wb) return;
+  const fname = 'tulips_' + dateKey(now()) + '.xlsx';
+  XLSX.writeFile(wb, fname);
+  logAction('Скачан Excel: ' + fname);
+  toast('Excel скачан', 'success');
+}
+async function shareExcel() {
+  const wb = buildWorkbook(); if (!wb) return;
+  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const file = new File([blob], 'tulips_' + dateKey(now()) + '.xlsx', { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Тюльпаны -- Excel' }); logAction('Excel отправлен через «Поделиться»'); }
+    catch (e) { console.warn(e); }
+  } else { downloadExcel(); toast('Файл скачан (шаринг недоступен)', 'warn'); }
+}
+
+async function checkConnection() {
+  toast('Пробую отправить очередь…'); await Queue.process();
+  const body = document.createElement('div'); body.innerHTML = `<div class="ping-window" id="ping-out"></div>`;
+  const footer = document.createElement('div'); footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%';
+  const ok = document.createElement('button'); ok.className = 'btn primary'; ok.textContent = 'OK';
+  const pingBtn = document.createElement('button'); pingBtn.className = 'btn'; pingBtn.textContent = 'Ping';
+  footer.append(pingBtn, ok);
+  const m = Modal.open({ title: 'Проверка соединения', body, footer }); ok.onclick = () => m.close();
+  const out = body.querySelector('#ping-out');
+  function line(text, cls = '') { const d = document.createElement('div'); d.className = 'line ' + cls; d.textContent = text; out.appendChild(d); out.scrollTop = out.scrollHeight; }
+  async function runPing() {
+    out.innerHTML = ''; line('> ПРОВЕРКА СИСТЕМЫ', 'info');
+    line('> navigator.onLine: ' + (navigator.onLine ? 'ONLINE' : 'OFFLINE'), navigator.onLine ? 'ok' : 'err');
+    line('> URL: ' + FIREBASE_DB_URL, 'info');
+    const t0 = performance.now();
+    try { const res = await fetch(FIREBASE_PING_URL + '&_=' + Date.now(), { cache: 'no-store' }); const ms = Math.round(performance.now() - t0); if (res.ok) line('> Firebase: OK (' + ms + ' ms)', 'ok'); else line('> Firebase: HTTP ' + res.status, 'err'); } catch (e) { line('> Firebase: ОШИБКА (' + e.message + ')', 'err'); }
+    line('> Локальные данные: ' + Object.keys(State.orders).length + ' заказов, ' + Object.keys(State.sorts).length + ' сортов', 'info');
+    line('> В очереди на отправку: ' + State.pendingCount, State.pendingCount ? 'warn' : 'ok');
+    line('> Последняя синхронизация: ' + (State.lastSyncAt ? fmtDateTime(State.lastSyncAt) : 'никогда'), 'info');
+  }
+  pingBtn.onclick = async () => { line('--- PING ---', 'info'); for (let i = 0; i < 3; i++) { const t0 = performance.now(); try { const res = await fetch(FIREBASE_PING_URL + '&_=' + Date.now(), { cache: 'no-store' }); const ms = Math.round(performance.now() - t0); line('  ping #' + (i+1) + ': ' + (res.ok ? ms + ' ms' : 'HTTP ' + res.status), res.ok ? 'ok' : 'err'); } catch (e) { line('  ping #' + (i+1) + ': ошибка', 'err'); } } };
+  runPing();
+}
+async function backupSave() {
+  Modal.pin(async () => {
+    const data = { version: 1, ts: now(), orders: State.orders, sorts: State.sorts };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const fname = 'tulips_backup_' + dateKey(now()) + '.json'; const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = fname; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    await logAction('Создана резервная копия: ' + fname); toast('Резервная копия сохранена', 'success');
+  }, 'PIN для сохранения');
+}
+async function backupLoad() {
+  Modal.pin(() => {
+    const input = document.createElement('input'); input.type = 'file'; input.accept = 'application/json,.json';
+    input.onchange = async () => {
+      const file = input.files[0]; if (!file) return;
+      try {
+        const text = await file.text(); const data = JSON.parse(text);
+        if (!data.orders || !data.sorts) throw new Error('Неверный формат');
+        Modal.confirm('Загрузить данные из файла? Текущие данные будут заменены.', async () => {
+          State.orders = data.orders; State.sorts = data.sorts;
+          for (const [id, o] of Object.entries(State.orders)) await Queue.push({ type: 'setOrder', id, data: o });
+          for (const [id, s] of Object.entries(State.sorts)) await Queue.push({ type: 'setSort', id, data: s });
+          await logAction('Загружена резервная копия от ' + fmtDateTime(data.ts)); toast('Данные загружены', 'success'); renderCurrentSection();
+        });
+      } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+    };
+    input.click();
+  }, 'PIN для загрузки');
+}
+function switchSection(name) {
+  State.currentSection = name;
+  document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+  const sec = document.getElementById('section-' + name); if (sec) sec.classList.add('active');
+  document.querySelectorAll('.menu-item').forEach(m => m.classList.toggle('active', m.dataset.section === name));
+  const titleMap = { accounting: 'Учёт', pickup: 'Сбор-выдача', sorts: 'Сорта', photos: 'Фото сортов', dates: 'Даты выдачи', delivery: 'Доставка', excel: 'Excel', settings: 'Настройки', synclog: 'Журнал синхронизации', actionlog: 'Журнал действий' };
+  document.getElementById('header-title').textContent = titleMap[name] || name;
+  closeMenu(); renderCurrentSection();
+}
+function renderCurrentSection() {
+  switch (State.currentSection) {
+    case 'accounting': renderAccounting(); break;
+    case 'pickup': renderPickup(); break;
+    case 'sorts': renderSorts(); break;
+    case 'photos': renderPhotos(); break;
+    case 'dates': renderDates(); break;
+    case 'delivery': renderDelivery(); break;
+    case 'excel': renderExcel(); break;
+    case 'synclog': renderSynclog(); break;
+    case 'actionlog': renderActionlog(); break;
+  }
+}
+function openMenu() { document.getElementById('side-menu').classList.add('open'); document.getElementById('menu-overlay').classList.add('open'); }
+function closeMenu() { document.getElementById('side-menu').classList.remove('open'); document.getElementById('menu-overlay').classList.remove('open'); }
+function openFilters() {
+  const f = State.filters; const body = document.createElement('div');
+  body.innerHTML = `
+    <div class="form-group"><label>Сорт</label><select id="f-sort"><option value="">--</option>${Object.entries(State.sorts).map(([id, s]) => `<option value="${id}" ${f.sort === id ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('')}</select></div>
+    <div class="form-group"><label>Дата</label><input type="date" id="f-date" value="${escHtml(f.date)}"></div>
+    <div class="form-group"><label>Упаковка</label><select id="f-pack"><option value="">--</option><option value="Корейская" ${f.packaging === 'Корейская' ? 'selected' : ''}>Корейская</option><option value="Прозрачная" ${f.packaging === 'Прозрачная' ? 'selected' : ''}>Прозрачная</option><option value="Пачка" ${f.packaging === 'Пачка' ? 'selected' : ''}>Пачка</option></select></div>
+    <div class="form-group"><label>Доставка</label><select id="f-deliv"><option value="">--</option><option value="yes" ${f.delivery === 'yes' ? 'selected' : ''}>Да</option><option value="no" ${f.delivery === 'no' ? 'selected' : ''}>Нет</option></select></div>
+    <div class="form-group"><label>Адрес содержит</label><input type="text" id="f-addr" value="${escHtml(f.address)}"></div>
+  `;
+  const footer = document.createElement('div'); footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%;flex-wrap:wrap';
+  const reset = document.createElement('button'); reset.className = 'btn'; reset.textContent = 'Сбросить';
+  const cancel = document.createElement('button'); cancel.className = 'btn'; cancel.textContent = 'Отмена';
+  const apply = document.createElement('button'); apply.className = 'btn primary'; apply.textContent = 'Применить';
+  footer.append(reset, cancel, apply);
+  const m = Modal.open({ title: 'Фильтры', body, footer });
+  reset.onclick = () => { State.filters = { search: State.filters.search, sort: '', date: '', packaging: '', delivery: '', address: '' }; m.close(); renderAccounting(); };
+  cancel.onclick = () => m.close();
+  apply.onclick = () => {
+    f.sort = body.querySelector('#f-sort').value; f.date = body.querySelector('#f-date').value;
+    f.packaging = body.querySelector('#f-pack').value; f.delivery = body.querySelector('#f-deliv').value;
+    f.address = body.querySelector('#f-addr').value.trim(); m.close(); renderAccounting();
+  };
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme); State.settings.theme = theme; localStorage.setItem('theme', theme);
+  document.querySelectorAll('#theme-seg button').forEach(b => b.classList.toggle('active', b.dataset.themeVal === theme));
+  const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.setAttribute('content', theme === 'dark' ? '#12161d' : '#ffffff');
+}
+function applyFont(font) {
+  document.documentElement.setAttribute('data-font', font); State.settings.font = font; localStorage.setItem('font', font);
+  document.querySelectorAll('#font-seg button').forEach(b => b.classList.toggle('active', b.dataset.fontVal === font));
+}
+
+function openOrderViewer(orderId) {
+  const o = State.orders[orderId]; if (!o) return;
+  const phoneDigitsStr = phoneDigits(o.phone || '');
+  const addressStr = (o.bouquets || []).find(b => b.delivery === 'yes')?.address || '';
+  
+  const body = document.createElement('div');
+  body.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+  
+  const renderContent = () => {
+    const currentOrder = State.orders[orderId];
+    if (!currentOrder) return;
+    const st = orderStatuses(currentOrder);
+    
+    let footerDateHtml = '--';
+    const bouquets = currentOrder.bouquets || [];
+    if (bouquets.length > 0) {
+      const first = bouquets[0];
+      const allSameDate = bouquets.every(b => b.date === first.date && b.time === first.time);
+      if (allSameDate) {
+        footerDateHtml = `📅 ${first.date ? formatDateForDisplay(first.date) : '--'} <br> ⏰ ${first.time ? first.time : '--'}`;
+      } else {
+        footerDateHtml = `📅 Разные даты (указаны в букетах)`;
+      }
+    }
+
+    const contactSourceHtml = currentOrder.contactSource ? `<br>💬 Связь: ${escHtml(currentOrder.contactSource)}` : '';
+
+    const selWa = contactClassFor(currentOrder, 'wa');
+    const selTg = contactClassFor(currentOrder, 'tg');
+    const selVk = contactClassFor(currentOrder, 'vk');
+    const selMax = contactClassFor(currentOrder, 'max');
+    const selMail = contactClassFor(currentOrder, 'mail');
+
+    body.innerHTML = `
+      <div style="font-size:var(--font-size-lg);font-weight:bold;color:var(--primary);">Заказ № ${escHtml(String(currentOrder.orderNumber))}</div>
+      <div style="font-size:var(--font-size-lg);font-weight:600;">${escHtml(currentOrder.fio || 'Без имени')}</div>
+      <div class="phone-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--font-size-sm);">
+        <a class="phone-link" href="tel:${escHtml(normalizePhone(currentOrder.phone || ''))}" style="color:var(--info);text-decoration:none;">${escHtml(currentOrder.phone || '--')}</a>
+        <div class="messengers" style="display:flex;gap:4px;">
+          <button class="msg-btn wa${selWa}" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#25D366;"><i class="fa-brands fa-whatsapp"></i></button>
+          <button class="msg-btn tg${selTg}" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#229ED9;"><i class="fa-brands fa-telegram"></i></button>
+          <button class="msg-btn vk${selVk}" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#4C75A3;"><i class="fa-brands fa-vk"></i></button>
+          <button class="msg-btn max${selMax}" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#7B68EE;"><i class="fa-solid fa-comment-dots"></i></button>
+          <button class="msg-btn mail${selMail}" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:var(--text-muted);"><i class="fa-solid fa-envelope"></i></button>
+        </div>
+      </div>
+      <div style="background:var(--bg-hover);padding:12px;border-radius:8px;font-size:var(--font-size-sm);line-height:1.5;">
+        ${escHtml(bouquetSummary(currentOrder) || 'Букеты не добавлены')}
+      </div>
+      <div style="font-size:var(--font-size-sm);color:var(--text-muted);line-height:1.6;">
+        ${footerDateHtml} <br>
+        🚚 Доставка: ${orderNeedsDelivery(currentOrder) ? 'Да' : 'Нет'} <br>
+        ${addressStr ? `📍 Адрес: <a href="#" class="map-link" style="color:var(--info);text-decoration:underline;">${escHtml(addressStr)}</a><br>` : ''}
+        💰 Сумма: ${escHtml(String(currentOrder.sum || '--'))}
+        ${contactSourceHtml}
+      </div>
+      <div class="status-row" style="display:grid;grid-template-columns:repeat(3, 1fr);gap:4px;margin-top:8px;">
+        <button class="status-btn" data-status="assembled" data-state="${st.assembled}">Собран</button>
+        <button class="status-btn" data-status="issued" data-state="${st.issued}">Выдан</button>
+        <button class="status-btn" data-status="paid" data-state="${st.paid}">Оплачен</button>
+      </div>
+    `;
+    
+    body.querySelector('.msg-btn.wa').onclick = safeClick((e) => { e.stopPropagation(); openWa(phoneDigitsStr); });
+    body.querySelector('.msg-btn.tg').onclick = safeClick((e) => { e.stopPropagation(); openTg(phoneDigitsStr); });
+    body.querySelector('.msg-btn.vk').onclick = safeClick((e) => { e.stopPropagation(); openVk(); });
+    body.querySelector('.msg-btn.max').onclick = safeClick((e) => { e.stopPropagation(); openMax(phoneDigitsStr); });
+    body.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(phoneDigitsStr); });
+    
+    const mapLink = body.querySelector('.map-link');
+    if (mapLink) mapLink.onclick = safeClick((e) => { e.preventDefault(); e.stopPropagation(); openMap(addressStr); });
+    
+    body.querySelectorAll('.status-btn').forEach(btn => {
+      btn.onclick = safeClick(async (e) => {
+        e.stopPropagation();
+        await handleStatusClick(orderId, btn.dataset.status);
+        renderContent();
+        renderCurrentSection();
       });
     });
-  }
-  return rows;
-}
-function buildRemainsRows() {
-  const rows = [];
-  Object.entries(State.sorts).forEach(([id, s]) => { const remain = sortRemain(id); rows.push({ 'Сорт': s.name, 'Всего': Number(s.total) || 0, 'Брак': Number(s.defect) || 0, 'Остаток': remain }); });
-  return rows;
-}
-function renderExcel() {
-  const rows = buildExcelRows(); const pt = document.getElementById('xls-preview-table'); const rem = document.getElementById('xls-remains-table');
-  if (pt) {
-    const head = pt.querySelector('thead'); const body = pt.querySelector('tbody'); head.innerHTML = ''; body.innerHTML = '';
-    if (rows.length) {
-      const cols = Object.keys(rows[0]); const tr = document.createElement('tr');
-      cols.forEach(c => { const th = document.createElement('th'); th.textContent = c; tr.appendChild(th); }); head.appendChild(tr);
-      rows.slice(0, 100).forEach(r => { const trr = document.createElement('tr'); cols.forEach(c => { const td = document.createElement('td'); td.textContent = r[c]; trr.appendChild(td); }); body.appendChild(trr); });
-    }
-  }
-  if (rem) {
-    const rows2 = buildRemainsRows(); const head = rem.querySelector('thead'); const body = rem.querySelector('tbody'); head.innerHTML = ''; body.innerHTML = '';
-    if (rows2.length) {
-      const cols = Object.keys(rows2[0]); const tr = document.createElement('tr');
-      cols.forEach(c => { const th = document.createElement('th'); th.textContent = c; tr.appendChild(th); }); head.appendChild(tr);
-      rows2.forEach(r => { const trr = document.createElement('tr'); cols.forEach(c => { const td = document.createElement('td'); td.textContent = r[c]; trr.appendChild(td); }); body.appendChild(trr); });
-    }
-  }
+  };
+
+  renderContent();
+
+  const footer = document.createElement('div');
+  footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%';
+  const editBtn = document.createElement('button');
+  editBtn.className = 'btn primary';
+  editBtn.textContent = 'Редактировать';
+  footer.appendChild(editBtn);
+
+  const m = Modal.open({ title: 'Просмотр заказа', body, footer });
+
+  editBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    m.close();
+    setTimeout(() => {
+      try { openOrderEditor(orderId); }
+      catch (err) { console.error('openOrderEditor failed:', err); toast('Ошибка открытия редактора: ' + err.message, 'error'); }
+    }, 200);
+  });
 }
 
 function emptyBouquet() { return { qty: 1, packaging: 'Корейская', sorts: [], date: '', time: '', delivery: 'no', address: '', assembled: 'no', issued: 'no', paid: 'no' }; }
@@ -1057,96 +1517,11 @@ function pickTime(current, onPick) {
   }, 50);
 }
 
-function openOrderViewer(orderId) {
-  const o = State.orders[orderId]; if (!o) return;
-  const phoneDigitsStr = phoneDigits(o.phone || '');
-  const addressStr = (o.bouquets || []).find(b => b.delivery === 'yes')?.address || '';
-  
-  const body = document.createElement('div');
-  body.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
-  
-  const renderContent = () => {
-    const currentOrder = State.orders[orderId];
-    if (!currentOrder) return;
-    const st = orderStatuses(currentOrder);
-    const firstBouquet = currentOrder.bouquets && currentOrder.bouquets[0] ? currentOrder.bouquets[0] : {};
-
-    body.innerHTML = `
-      <div style="font-size:var(--font-size-lg);font-weight:bold;color:var(--primary);">Заказ № ${escHtml(String(currentOrder.orderNumber))}</div>
-      <div style="font-size:var(--font-size-lg);font-weight:600;">${escHtml(currentOrder.fio || 'Без имени')}</div>
-      <div class="phone-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--font-size-sm);">
-        <a class="phone-link" href="tel:${escHtml(normalizePhone(currentOrder.phone || ''))}" style="color:var(--info);text-decoration:none;">${escHtml(currentOrder.phone || '--')}</a>
-        <div class="messengers" style="display:flex;gap:4px;">
-          <button class="msg-btn wa" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#25D366;"><i class="fa-brands fa-whatsapp"></i></button>
-          <button class="msg-btn tg" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#229ED9;"><i class="fa-brands fa-telegram"></i></button>
-          <button class="msg-btn vk" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#4C75A3;"><i class="fa-brands fa-vk"></i></button>
-          <button class="msg-btn max" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:#7B68EE;"><i class="fa-solid fa-comment-dots"></i></button>
-          <button class="msg-btn mail" style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;background:var(--bg-hover);color:var(--text-muted);"><i class="fa-solid fa-envelope"></i></button>
-        </div>
-      </div>
-      <div style="background:var(--bg-hover);padding:12px;border-radius:8px;font-size:var(--font-size-sm);line-height:1.5;">
-        ${escHtml(bouquetSummary(currentOrder) || 'Букеты не добавлены')}
-      </div>
-      <div style="font-size:var(--font-size-sm);color:var(--text-muted);line-height:1.6;">
-        📅 Дата: ${firstBouquet.date ? escHtml(formatDateForDisplay(firstBouquet.date)) : '--'} <br>
-        ⏰ Время: ${firstBouquet.time ? escHtml(firstBouquet.time) : '--'} <br>
-        🚚 Доставка: ${orderNeedsDelivery(currentOrder) ? 'Да' : 'Нет'} <br>
-        ${addressStr ? `📍 Адрес: <a href="#" class="map-link" style="color:var(--info);text-decoration:underline;">${escHtml(addressStr)}</a><br>` : ''}
-        💰 Сумма: ${escHtml(String(currentOrder.sum || '--'))}
-      </div>
-      <div class="status-row" style="display:grid;grid-template-columns:repeat(3, 1fr);gap:4px;margin-top:8px;">
-        <button class="status-btn" data-status="assembled" data-state="${st.assembled}">Собран</button>
-        <button class="status-btn" data-status="issued" data-state="${st.issued}">Выдан</button>
-        <button class="status-btn" data-status="paid" data-state="${st.paid}">Оплачен</button>
-      </div>
-    `;
-    
-    body.querySelector('.msg-btn.wa').onclick = safeClick((e) => { e.stopPropagation(); openWa(phoneDigitsStr); });
-    body.querySelector('.msg-btn.tg').onclick = safeClick((e) => { e.stopPropagation(); openTg(phoneDigitsStr); });
-    body.querySelector('.msg-btn.vk').onclick = safeClick((e) => { e.stopPropagation(); openVk(); });
-    body.querySelector('.msg-btn.max').onclick = safeClick((e) => { e.stopPropagation(); openMax(phoneDigitsStr); });
-    body.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(phoneDigitsStr); });
-    
-    const mapLink = body.querySelector('.map-link');
-    if (mapLink) mapLink.onclick = safeClick((e) => { e.preventDefault(); e.stopPropagation(); openMap(addressStr); });
-    
-    body.querySelectorAll('.status-btn').forEach(btn => {
-      btn.onclick = safeClick(async (e) => {
-        e.stopPropagation();
-        await handleStatusClick(orderId, btn.dataset.status);
-        renderContent();
-        renderCurrentSection();
-      });
-    });
-  };
-
-  renderContent();
-
-  const footer = document.createElement('div');
-  footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%';
-  const editBtn = document.createElement('button');
-  editBtn.className = 'btn primary';
-  editBtn.textContent = 'Редактировать';
-  footer.appendChild(editBtn);
-
-  const m = Modal.open({ title: 'Просмотр заказа', body, footer });
-
-  editBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    m.close();
-    setTimeout(() => {
-      try { openOrderEditor(orderId); }
-      catch (err) { console.error('openOrderEditor failed:', err); toast('Ошибка открытия редактора: ' + err.message, 'error'); }
-    }, 200);
-  });
-}
-
 function openOrderEditor(orderId) {
   const isNew = !orderId;
   let o;
   if (isNew) {
-    o = { orderNumber: null, fio: '', phone: '', bouquets: [emptyBouquet()], sum: '' };
+    o = { orderNumber: null, fio: '', phone: '', bouquets: [emptyBouquet()], sum: '', contactSource: '' };
   } else {
     const src = State.orders[orderId];
     if (!src) { toast('Заказ не найден (возможно, удалён)', 'warn'); return; }
@@ -1162,7 +1537,6 @@ function openOrderEditor(orderId) {
   
   if (!o.bouquets || !Array.isArray(o.bouquets) || o.bouquets.length === 0) o.bouquets = [emptyBouquet()];
 
-  // Защита от отсутствующих полей в старых заказах
   o.bouquets.forEach(b => {
     if (!b.sorts || !Array.isArray(b.sorts)) b.sorts = [];
   });
@@ -1187,9 +1561,41 @@ function openOrderEditor(orderId) {
   const addBouquetBtn = document.createElement('button'); addBouquetBtn.className = 'btn'; addBouquetBtn.textContent = '➕ Букет';
   addBouquetBtn.onclick = safeClick(() => { o.bouquets.push(emptyBouquet()); renderBouquets(); });
   body.appendChild(addBouquetBtn);
+  
   const sumEl = document.createElement('div'); sumEl.className = 'form-group mt-8';
   sumEl.innerHTML = `<label>Сумма</label><input type="text" id="ord-sum" value="${escHtml(String(o.sum || ''))}" placeholder="Например: 5000">`;
   body.appendChild(sumEl);
+
+  const contactOptions = ['WhatsApp', 'Telegram', 'VK', 'Max', 'Звонок', 'Почта'];
+  let currentContact = o.contactSource || '';
+
+  const contactEl = document.createElement('div'); contactEl.className = 'form-group mt-8';
+  contactEl.innerHTML = `
+    <label>Где связывались</label>
+    <button type="button" id="ord-contact-source-btn" class="btn" style="width:100%;justify-content:space-between;">
+      <span id="ord-contact-source-text">${currentContact || '-- выберите --'}</span>
+      <span style="opacity:.6">▼</span>
+    </button>
+  `;
+  body.appendChild(contactEl);
+
+  contactEl.querySelector('#ord-contact-source-btn').onclick = safeClick(() => {
+    const choiceBody = document.createElement('div');
+    const list = document.createElement('div'); list.className = 'choice-list';
+    contactOptions.forEach(opt => {
+      const btn = document.createElement('button'); 
+      btn.textContent = opt;
+      if (currentContact === opt) { btn.style.background = 'var(--primary)'; btn.style.color = 'var(--primary-text)'; btn.style.borderColor = 'var(--primary)'; }
+      btn.onclick = () => {
+        currentContact = opt;
+        contactEl.querySelector('#ord-contact-source-text').textContent = opt;
+        mChoice.close();
+      };
+      list.appendChild(btn);
+    });
+    choiceBody.appendChild(list);
+    const mChoice = Modal.open({ title: 'Выберите способ связи', body: choiceBody });
+  });
 
   function renderBouquets() {
     bouquetsWrap.innerHTML = '';
@@ -1254,7 +1660,11 @@ function openOrderEditor(orderId) {
   cancel.onclick = () => m.close();
   
   save.onclick = safeClick(async () => {
-    o.fio = body.querySelector('#ord-fio').value.trim(); o.phone = body.querySelector('#ord-phone').value.trim(); o.sum = body.querySelector('#ord-sum').value.trim();
+    o.fio = body.querySelector('#ord-fio').value.trim(); 
+    o.phone = body.querySelector('#ord-phone').value.trim(); 
+    o.sum = body.querySelector('#ord-sum').value.trim();
+    o.contactSource = currentContact;
+    
     if (!o.fio) return toast('Введите ФИО', 'warn');
     
     const newBouquets = [];
@@ -1384,134 +1794,7 @@ function confirmRollback(targetTs) {
     });
   }, 'PIN для отката');
 }
-function buildWorkbook() {
-  if (!window.XLSX) { toast('Excel-библиотека ещё загружается', 'warn'); return null; }
-  const wb = XLSX.utils.book_new();
-  const rows = buildExcelRows();
-  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 'Нет данных': '' }]);
-  XLSX.utils.book_append_sheet(wb, ws, 'Заказы');
-  return wb;
-}
-function downloadExcel() {
-  const wb = buildWorkbook(); if (!wb) return;
-  const fname = 'tulips_' + dateKey(now()) + '.xlsx'; XLSX.writeFile(wb, fname); logAction('Скачан Excel: ' + fname); toast('Excel скачан', 'success');
-}
-async function shareExcel() {
-  const wb = buildWorkbook(); if (!wb) return;
-  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const file = new File([blob], 'tulips_' + dateKey(now()) + '.xlsx', { type: blob.type });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: 'Тюльпаны -- Excel' }); logAction('Excel отправлен через «Поделиться»'); } catch (e) { console.warn(e); }
-  } else { downloadExcel(); toast('Файл скачан (шаринг недоступен)', 'warn'); }
-}
-async function checkConnection() {
-  toast('Пробую отправить очередь…'); await Queue.process();
-  const body = document.createElement('div'); body.innerHTML = `<div class="ping-window" id="ping-out"></div>`;
-  const footer = document.createElement('div'); footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%';
-  const ok = document.createElement('button'); ok.className = 'btn primary'; ok.textContent = 'OK';
-  const pingBtn = document.createElement('button'); pingBtn.className = 'btn'; pingBtn.textContent = 'Ping';
-  footer.append(pingBtn, ok);
-  const m = Modal.open({ title: 'Проверка соединения', body, footer }); ok.onclick = () => m.close();
-  const out = body.querySelector('#ping-out');
-  function line(text, cls = '') { const d = document.createElement('div'); d.className = 'line ' + cls; d.textContent = text; out.appendChild(d); out.scrollTop = out.scrollHeight; }
-  async function runPing() {
-    out.innerHTML = ''; line('> ПРОВЕРКА СИСТЕМЫ', 'info');
-    line('> navigator.onLine: ' + (navigator.onLine ? 'ONLINE' : 'OFFLINE'), navigator.onLine ? 'ok' : 'err');
-    line('> URL: ' + FIREBASE_DB_URL, 'info');
-    const t0 = performance.now();
-    try { const res = await fetch(FIREBASE_PING_URL + '&_=' + Date.now(), { cache: 'no-store' }); const ms = Math.round(performance.now() - t0); if (res.ok) line('> Firebase: OK (' + ms + ' ms)', 'ok'); else line('> Firebase: HTTP ' + res.status, 'err'); } catch (e) { line('> Firebase: ОШИБКА (' + e.message + ')', 'err'); }
-    line('> Локальные данные: ' + Object.keys(State.orders).length + ' заказов, ' + Object.keys(State.sorts).length + ' сортов', 'info');
-    line('> В очереди на отправку: ' + State.pendingCount, State.pendingCount ? 'warn' : 'ok');
-    line('> Последняя синхронизация: ' + (State.lastSyncAt ? fmtDateTime(State.lastSyncAt) : 'никогда'), 'info');
-  }
-  pingBtn.onclick = async () => { line('--- PING ---', 'info'); for (let i = 0; i < 3; i++) { const t0 = performance.now(); try { const res = await fetch(FIREBASE_PING_URL + '&_=' + Date.now(), { cache: 'no-store' }); const ms = Math.round(performance.now() - t0); line('  ping #' + (i+1) + ': ' + (res.ok ? ms + ' ms' : 'HTTP ' + res.status), res.ok ? 'ok' : 'err'); } catch (e) { line('  ping #' + (i+1) + ': ошибка', 'err'); } } };
-  runPing();
-}
-async function backupSave() {
-  Modal.pin(async () => {
-    const data = { version: 1, ts: now(), orders: State.orders, sorts: State.sorts };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const fname = 'tulips_backup_' + dateKey(now()) + '.json'; const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = fname; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    await logAction('Создана резервная копия: ' + fname); toast('Резервная копия сохранена', 'success');
-  }, 'PIN для сохранения');
-}
-async function backupLoad() {
-  Modal.pin(() => {
-    const input = document.createElement('input'); input.type = 'file'; input.accept = 'application/json,.json';
-    input.onchange = async () => {
-      const file = input.files[0]; if (!file) return;
-      try {
-        const text = await file.text(); const data = JSON.parse(text);
-        if (!data.orders || !data.sorts) throw new Error('Неверный формат');
-        Modal.confirm('Загрузить данные из файла? Текущие данные будут заменены.', async () => {
-          State.orders = data.orders; State.sorts = data.sorts;
-          for (const [id, o] of Object.entries(State.orders)) await Queue.push({ type: 'setOrder', id, data: o });
-          for (const [id, s] of Object.entries(State.sorts)) await Queue.push({ type: 'setSort', id, data: s });
-          await logAction('Загружена резервная копия от ' + fmtDateTime(data.ts)); toast('Данные загружены', 'success'); renderCurrentSection();
-        });
-      } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
-    };
-    input.click();
-  }, 'PIN для загрузки');
-}
-function switchSection(name) {
-  State.currentSection = name;
-  document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-  const sec = document.getElementById('section-' + name); if (sec) sec.classList.add('active');
-  document.querySelectorAll('.menu-item').forEach(m => m.classList.toggle('active', m.dataset.section === name));
-  const titleMap = { accounting: 'Учёт', pickup: 'Сбор-выдача', sorts: 'Сорта', photos: 'Фото сортов', dates: 'Даты выдачи', delivery: 'Доставка', excel: 'Excel', settings: 'Настройки', synclog: 'Журнал синхронизации', actionlog: 'Журнал действий' };
-  document.getElementById('header-title').textContent = titleMap[name] || name; closeMenu(); renderCurrentSection();
-}
-function renderCurrentSection() {
-  switch (State.currentSection) {
-    case 'accounting': renderAccounting(); break;
-    case 'pickup': renderPickup(); break;
-    case 'sorts': renderSorts(); break;
-    case 'photos': renderPhotos(); break;
-    case 'dates': renderDates(); break;
-    case 'delivery': renderDelivery(); break;
-    case 'excel': renderExcel(); break;
-    case 'synclog': renderSynclog(); break;
-    case 'actionlog': renderActionlog(); break;
-  }
-}
-function openMenu() { document.getElementById('side-menu').classList.add('open'); document.getElementById('menu-overlay').classList.add('open'); }
-function closeMenu() { document.getElementById('side-menu').classList.remove('open'); document.getElementById('menu-overlay').classList.remove('open'); }
 
-function openFilters() {
-  const f = State.filters; const body = document.createElement('div');
-  body.innerHTML = `
-    <div class="form-group"><label>Сорт</label><select id="f-sort"><option value="">--</option>${Object.entries(State.sorts).map(([id, s]) => `<option value="${id}" ${f.sort === id ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('')}</select></div>
-    <div class="form-group"><label>Дата</label><input type="date" id="f-date" value="${escHtml(f.date)}"></div>
-    <div class="form-group"><label>Упаковка</label><select id="f-pack"><option value="">--</option><option value="Корейская" ${f.packaging === 'Корейская' ? 'selected' : ''}>Корейская</option><option value="Прозрачная" ${f.packaging === 'Прозрачная' ? 'selected' : ''}>Прозрачная</option><option value="Пачка" ${f.packaging === 'Пачка' ? 'selected' : ''}>Пачка</option></select></div>
-    <div class="form-group"><label>Доставка</label><select id="f-deliv"><option value="">--</option><option value="yes" ${f.delivery === 'yes' ? 'selected' : ''}>Да</option><option value="no" ${f.delivery === 'no' ? 'selected' : ''}>Нет</option></select></div>
-    <div class="form-group"><label>Адрес содержит</label><input type="text" id="f-addr" value="${escHtml(f.address)}"></div>
-  `;
-  const footer = document.createElement('div'); footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%;flex-wrap:wrap';
-  const reset = document.createElement('button'); reset.className = 'btn'; reset.textContent = 'Сбросить';
-  const cancel = document.createElement('button'); cancel.className = 'btn'; cancel.textContent = 'Отмена';
-  const apply = document.createElement('button'); apply.className = 'btn primary'; apply.textContent = 'Применить';
-  footer.append(reset, cancel, apply);
-  const m = Modal.open({ title: 'Фильтры', body, footer });
-  reset.onclick = () => { State.filters = { search: State.filters.search, sort: '', date: '', packaging: '', delivery: '', address: '' }; m.close(); renderAccounting(); };
-  cancel.onclick = () => m.close();
-  apply.onclick = () => {
-    f.sort = body.querySelector('#f-sort').value; f.date = body.querySelector('#f-date').value;
-    f.packaging = body.querySelector('#f-pack').value; f.delivery = body.querySelector('#f-deliv').value;
-    f.address = body.querySelector('#f-addr').value.trim(); m.close(); renderAccounting();
-  };
-}
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme); State.settings.theme = theme; localStorage.setItem('theme', theme);
-  document.querySelectorAll('#theme-seg button').forEach(b => b.classList.toggle('active', b.dataset.themeVal === theme));
-  const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.setAttribute('content', theme === 'dark' ? '#12161d' : '#ffffff');
-}
-function applyFont(font) {
-  document.documentElement.setAttribute('data-font', font); State.settings.font = font; localStorage.setItem('font', font);
-  document.querySelectorAll('#font-seg button').forEach(b => b.classList.toggle('active', b.dataset.fontVal === font));
-}
 async function init() {
   const theme = localStorage.getItem('theme') || 'light'; const font = localStorage.getItem('font') || 'm';
   applyTheme(theme); applyFont(font);
