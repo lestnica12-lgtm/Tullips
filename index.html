@@ -16,7 +16,7 @@
   window.dispatchEvent(new Event('fb-ready'));
 </script>
 
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js" defer></script>
 
 <style>
 :root {
@@ -1087,7 +1087,7 @@ function buildSortsSummaryRows() {
 
 function buildDeliveryRows() {
   const byDate = {};
-  Object.values(orbod).forEach(o => {
+  Object.values(State.orders).forEach(o => {
     (o.bouquets || []).forEach(b => {
       if (b.delivery === 'yes' && b.date) {
         if (!byDate[b.date]) byDate[b.date] = new Set();
@@ -1171,36 +1171,76 @@ function buildWorkbook() {
   const wb = XLSX.utils.book_new();
 
   const { aoa, merges } = buildAccountingSheet();
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!merges'] = merges;
-  ws['!cols'] = [
-    { wch: 10 }, { wch: 25 }, { wch: 15 }, { wch: 12 }, { wch: 18 }, { wch: 12 },
-    { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 22 },
-    { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 12 }, { wch: 22 }
-  ];
+const ws = XLSX.utils.aoa_to_sheet(aoa);
+ws['!merges'] = merges;
+ws['!cols'] = [
+  { wch: 10 }, { wch: 25 }, { wch: 15 }, { wch: 12 }, { wch: 18 }, { wch: 12 },
+  { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 22 },
+  { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 12 }, { wch: 22 }
+];
 
-  // Принудительное выравнивание по верхнему краю для Учёта
-  Object.keys(ws).forEach(cell => {
-    if (cell[0] !== '!') {
-      if (!ws[cell].s) ws[cell].s = {};
-      ws[cell].s.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+const colorCols = new Set(['A','B','C','D','E','F','G','H','I','J','K','L']);
+const COLOR_A = 'DDEBF7'; // голубой
+const COLOR_B = 'EDEDED'; // серый
+let isColorSwitched = false;
+let currentColor = COLOR_A;
+
+const range = XLSX.utils.decode_range(ws['!ref']);
+for (let R = range.s.r; R <= range.e.r; R++) {
+  const aCell = ws[XLSX.utils.encode_cell({ r: R, c: 0 })];
+  const orderNum = aCell ? String(aCell.v || '') : '';
+  if (R > 0 && orderNum !== '') {
+    isColorSwitched = !isColorSwitched;
+    currentColor = isColorSwitched ? COLOR_A : COLOR_B;
+  }
+  
+  for (let C = range.s.c; C <= range.e.c; C++) {
+    const addr = XLSX.utils.encode_cell({ r: R, c: C });
+    const colLetter = XLSX.utils.encode_col(C);
+    if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+    
+    // Базовые настройки
+    ws[addr].s = { alignment: { vertical: 'top', horizontal: 'left', wrapText: true } };
+    const cellValue = ws[addr].v !== undefined ? String(ws[addr].v).toLowerCase() : '';
+
+    // 1. Чередование цветов по заказам (колонки A-L)
+    if (R > 0 && colorCols.has(colLetter)) {
+      ws[addr].s.fill = { fgColor: { rgb: currentColor } };
+      ws[addr].s.patternType = 'solid';
     }
-  });
-  XLSX.utils.book_append_sheet(wb, ws, 'Учёт');
+
+    // 2. Статусы: Доставка (K), Собран (M), Выдан (N), Оплачен (O)
+    if (R > 0 && ['K', 'M', 'N', 'O'].includes(colLetter)) {
+      if (cellValue === 'да') {
+        ws[addr].s.fill = { fgColor: { rgb: '63BE7B' } }; // Яркий зеленый
+        ws[addr].s.patternType = 'solid';
+      } else if (cellValue === 'нет') {
+        ws[addr].s.fill = { fgColor: { rgb: 'FF7C80' } }; // Яркий красный
+        ws[addr].s.patternType = 'solid';
+      }
+    }
+  }
+}
+
+XLSX.utils.book_append_sheet(wb, ws, 'Учёт');
 
   const ws2 = XLSX.utils.json_to_sheet(buildSortsSummaryRows());
   ws2['!cols'] = [{ wch: 22 }, { wch: 10 }, { wch: 14 }, { wch: 10 }];
-  // Принудительное выравнивание по верхнему краю для Сводки
   Object.keys(ws2).forEach(cell => {
-    if (cell[0] !== '!') { if (!ws2[cell].s) ws2[cell].s = {}; ws2[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; }
+    if (cell[0] !== '!') { 
+      if (!ws2[cell].s) ws2[cell].s = {}; 
+      ws2[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; 
+    }
   });
   XLSX.utils.book_append_sheet(wb, ws2, 'Сводка по сортам');
 
   const ws3 = XLSX.utils.json_to_sheet(buildDeliveryRows());
   ws3['!cols'] = [{ wch: 14 }, { wch: 60 }];
-  // Принудительное выравнивание по верхнему краю для Доставки
   Object.keys(ws3).forEach(cell => {
-    if (cell[0] !== '!') { if (!ws3[cell].s) ws3[cell].s = {}; ws3[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; }
+    if (cell[0] !== '!') { 
+      if (!ws3[cell].s) ws3[cell].s = {}; 
+      ws3[cell].s.alignment = { vertical: 'top', horizontal: 'left' }; 
+    }
   });
   XLSX.utils.book_append_sheet(wb, ws3, 'Доставка');
 
@@ -1208,11 +1248,30 @@ function buildWorkbook() {
 }
 
 function downloadExcel() {
-  const wb = buildWorkbook(); if (!wb) return;
-  const fname = 'tulips_' + dateKey(now()) + '.xlsx';
-  XLSX.writeFile(wb, fname);
-  logAction('Скачан Excel: ' + fname);
-  toast('Excel скачан', 'success');
+  try {
+    const wb = buildWorkbook();
+    if (!wb) { toast('Не удалось сформировать файл', 'error'); return; }
+
+    const d = new Date();
+    const timeStr = String(d.getHours()).padStart(2, '0') + '-' + String(d.getMinutes()).padStart(2, '0') + '-' + String(d.getSeconds()).padStart(2, '0');
+    const fname = 'tulips_' + dateKey(now()) + '_' + timeStr + '.xlsx';
+
+    const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url; 
+a.download = fname;
+document.body.appendChild(a); 
+a.click(); 
+document.body.removeChild(a);
+setTimeout(() => URL.revokeObjectURL(url), 5000);
+    logAction('Скачан Excel: ' + fname);
+    toast('Excel скачан', 'success');
+  } catch (e) {
+    console.error('Excel download error:', e);
+    toast('Ошибка Excel: ' + e.message, 'error', 6000);
+  }
 }
 async function shareExcel() {
   const wb = buildWorkbook(); if (!wb) return;
@@ -1563,7 +1622,7 @@ function openOrderEditor(orderId) {
   body.appendChild(addBouquetBtn);
   
   const sumEl = document.createElement('div'); sumEl.className = 'form-group mt-8';
-  sumEl.innerHTML = `<label>Сумма</label><input type="text" id="ord-sum" value="${escHtml(String(o.sum || ''))}" placeholder="Например: 5000">`;
+  sumEl.innerHTML = `<label>Сумма</label><input type="number" inputmode="numeric" id="ord-sum" value="${escHtml(String(o.sum || ''))}" placeholder="Например: 5000">`;
   body.appendChild(sumEl);
 
   const contactOptions = ['WhatsApp', 'Telegram', 'VK', 'Max', 'Звонок', 'Почта'];
