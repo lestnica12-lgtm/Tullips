@@ -235,11 +235,6 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
 .ping-window .warn { color: #fbbf24; }
 .ping-window .info { color: #60a5fa; }
 
-.pin-display { text-align: center; font-size: 32px; letter-spacing: 12px; padding: 12px; background: var(--bg-hover); border-radius: var(--radius-sm); margin-bottom: 12px; min-height: 60px; font-family: monospace; }
-.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.pin-pad button { padding: 16px; font-size: var(--font-size-xl); font-weight: 600; background: var(--bg-hover); border-radius: var(--radius-sm); min-height: 60px; }
-.pin-pad button:hover { background: var(--border); }
-.pin-pad button.action { color: var(--primary); }
 
 .hidden { display: none !important; }
 .text-muted { color: var(--text-muted); }
@@ -366,6 +361,7 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
 
     <div class="settings-group">
       <h3>Синхронизация</h3>
+      <div class="text-muted" style="font-size:var(--font-size-sm);margin-bottom:8px">Общие заказы, сорта, остатки, статусы, настройки и история. Фото сортов остаются только на этом устройстве.</div>
       <div class="settings-row">
         <button class="btn primary" id="check-conn-btn">🔍 Проверить соединение</button>
         <button class="btn" id="open-db-btn">🌐 Открыть базу данных</button>
@@ -378,11 +374,11 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
 
     <div class="settings-group">
       <h3>Резервная копия</h3>
+      <div class="text-muted" style="font-size:var(--font-size-sm);margin-bottom:8px">Заказы, сорта, настройки, история и точки восстановления. Фотографии остаются только на этом устройстве и в копию не входят.</div>
       <div class="settings-row">
         <button class="btn" id="backup-save-btn">💾 Сохранить данные</button>
         <button class="btn" id="backup-load-btn">📥 Загрузить данные</button>
       </div>
-      <div class="text-muted mt-8" style="font-size:12px">Требуется PIN-код (0803).</div>
     </div>
 
     <div class="settings-group text-center">
@@ -394,7 +390,7 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
   <section class="section" id="section-synclog"><ul class="log-list" id="synclog-list"></ul></section>
 
   <section class="section" id="section-actionlog">
-    <div class="text-muted mb-8" style="font-size:var(--font-size-sm)">Нажмите на запись, чтобы откатить все данные до этого момента (PIN 0803).</div>
+    <div class="text-muted mb-8" style="font-size:var(--font-size-sm)">Нажмите на запись, чтобы откатить все данные до этого момента.</div>
     <ul class="log-list" id="actionlog-list"></ul>
   </section>
 </main>
@@ -403,7 +399,6 @@ table.xls-preview tr:hover td { background: var(--bg-hover); }
 <div id="modal-root"></div>
 
 <script>
-const PIN_CODE = '0803';
 const SYNC_INTERVAL = 15000;
 const SYNC_WARN_DELAY = 60000;
 const SNAPSHOT_RETENTION = 24 * 60 * 60 * 1000;
@@ -418,9 +413,11 @@ const CLIENT_ID = (() => {
 })();
 
 const State = {
-  orders: {}, sorts: {}, photos: {}, settings: { theme: 'light', font: 'm' },
+  orders: {}, sorts: {}, photos: {}, settings: { theme: 'light', font: 'm', _version: 0 },
+  serverOrders: {}, serverSorts: {}, serverSettings: { theme: 'light', font: 'm', _version: 0 },
+  serverActionLog: [], serverSnapshots: [],
   online: navigator.onLine, firebaseReady: false, fb: null, syncing: false, lastSyncAt: 0,
-  syncWarnShown: false, pendingCount: 0, currentSection: 'accounting',
+  syncWarnShown: false, pendingCount: 0, currentSection: 'accounting', lastSyncError: '',
   filters: { search: '', sort: '', date: '', packaging: '', delivery: '', address: '' },
   lastRollbackTs: 0, actionLog: [], synclog: [], snapshots: [],
 };
@@ -496,6 +493,13 @@ function fmtDateTime(ts) { if (!ts) return '--'; const d = new Date(ts); return 
 function fmtTime(ts) { if (!ts) return '--'; const d = new Date(ts); return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
 function dateKey(ts) { const d = new Date(ts); return d.toISOString().slice(0,10); }
 function parseOrderNum(n) { if (typeof n === 'number') return n; const v = parseFloat(String(n).replace(',', '.')); return isNaN(v) ? 0 : v; }
+function sameOrderNumber(a, b) {
+  const sa = String(a == null ? '' : a).trim(), sb = String(b == null ? '' : b).trim();
+  if (!sa || !sb) return false;
+  if (sa === sb) return true;
+  const na = Number(sa.replace(',', '.')), nb = Number(sb.replace(',', '.'));
+  return Number.isFinite(na) && Number.isFinite(nb) && na === nb;
+}
 function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function deepClone(o) { return JSON.parse(JSON.stringify(o)); }
 function cmpOrderNum(a, b) { return parseOrderNum(a) - parseOrderNum(b); }
@@ -519,7 +523,7 @@ function showNetworkErrorToast() {
   const c = document.getElementById('toast-container');
   const el = document.createElement('div');
   el.id = 'net-error-toast'; el.className = 'toast error'; el.style.cssText = 'pointer-events:auto;';
-  el.innerHTML = `<span>Нет подключения к серверу.</span><button style="background:#fff;color:var(--danger);border-radius:4px;padding:4px 10px;font-weight:bold;border:none;cursor:pointer;">ОК</button>`;
+  el.innerHTML = `<span>Не удалось синхронизироваться. Проверьте интернет и права доступа к базе; изменения пока сохранены в очереди.</span><button style="background:#fff;color:var(--danger);border-radius:4px;padding:4px 10px;font-weight:bold;border:none;cursor:pointer;">ОК</button>`;
   el.querySelector('button').onclick = () => el.remove();
   c.appendChild(el);
   setTimeout(() => { if(el.parentNode) el.remove(); }, 8000);
@@ -562,36 +566,28 @@ const Modal = (() => {
     const m = open({ title, body: `<p>${escHtml(msg)}</p>`, footer });
     ok.onclick = () => m.close(); return m;
   }
-  function pin(onSuccess, title = 'Введите PIN-код') {
-    let value = '';
-    const body = document.createElement('div');
-    body.innerHTML = `<div class="pin-display" id="pin-display">-- -- -- --</div><div class="pin-pad">${[1,2,3,4,5,6,7,8,9].map(n => `<button data-num="${n}">${n}</button>`).join('')}<button class="action" data-act="clear">C</button><button data-num="0">0</button><button class="action" data-act="ok">OK</button></div>`;
-    const footer = document.createElement('div'); footer.style.cssText = 'display:flex;justify-content:flex-end;width:100%';
-    const cancel = document.createElement('button'); cancel.className = 'btn'; cancel.textContent = 'Отмена';
-    footer.appendChild(cancel);
-    const m = open({ title, body, footer });
-    const disp = body.querySelector('#pin-display');
-    function render() { disp.textContent = value.padEnd(4, '--').split('').join(' '); }
-    function press(n) { if (value.length >= 4) return; value += String(n); render(); if (value.length === 4) setTimeout(tryOk, 150); }
-    function tryOk() {
-      if (value === PIN_CODE) { m.close(); onSuccess(); } else { value = ''; render(); disp.style.color = 'var(--danger)'; setTimeout(() => disp.style.color = '', 400); toast('Неверный PIN', 'error'); }
-    }
-    body.querySelectorAll('.pin-pad button').forEach(b => { b.onclick = () => { if (b.dataset.num) press(b.dataset.num); else if (b.dataset.act === 'clear') { value = ''; render(); } else if (b.dataset.act === 'ok') tryOk(); }; });
-    cancel.onclick = () => m.close(); render();
-  }
-  return { open, close, confirm, alert, pin };
+
+  return { open, close, confirm, alert };
 })();
 
 async function loadLogs() {
   State.synclog = (await IDB.get('kv', 'synclog')) || [];
   State.actionLog = (await IDB.get('kv', 'actionlog')) || [];
   State.snapshots = (await IDB.get('kv', 'snapshots')) || [];
+  State.serverOrders = (await IDB.get('kv', 'cacheOrders')) || {};
+  State.serverSorts = (await IDB.get('kv', 'cacheSorts')) || {};
+  State.serverSettings = (await IDB.get('kv', 'cacheSettings')) || normalizeSettings({ theme: localStorage.getItem('theme') || 'light', font: localStorage.getItem('font') || 'm' });
+  State.serverActionLog = (await IDB.get('kv', 'cacheActionLog')) || State.actionLog;
+  State.serverSnapshots = (await IDB.get('kv', 'cacheSnapshots')) || State.snapshots;
+  State.orders = normalizeOrders(State.serverOrders);
+  State.sorts = normalizeSorts(State.serverSorts);
+  State.settings = { ...State.serverSettings };
   pruneOldLogs();
 }
 function pruneOldLogs() {
   const cutoff = now() - SNAPSHOT_RETENTION;
-  State.actionLog = State.actionLog.filter(l => l.ts > cutoff);
-  State.snapshots = State.snapshots.filter(s => s.ts > cutoff);
+  State.actionLog = (State.actionLog || []).filter(l => l.ts > cutoff).slice(0, 500);
+  State.snapshots = (State.snapshots || []).filter(s => s.ts > cutoff).slice(0, 50);
 }
 async function logSync(msg) {
   State.synclog.unshift({ ts: now(), msg });
@@ -599,25 +595,246 @@ async function logSync(msg) {
   await IDB.set('kv', 'synclog', State.synclog);
   if (State.currentSection === 'synclog') renderSynclog();
 }
-async function logAction(msg) {
-  State.actionLog.unshift({ ts: now(), msg });
+async function logAction(msg, forcedId, deferSync = false) {
+  const item = { id: forcedId || uid(), ts: now(), msg: String(msg || ''), by: CLIENT_ID };
+  State.actionLog.unshift(item);
   if (State.actionLog.length > 500) State.actionLog = State.actionLog.slice(0, 500);
   await IDB.set('kv', 'actionlog', State.actionLog);
+  await Queue.push({ type: 'setActivity', id: item.id, data: item }, deferSync);
   if (State.currentSection === 'actionlog') renderActionlog();
+  return item.id;
 }
-async function makeSnapshot() {
-  const snap = { ts: now(), orders: deepClone(State.orders), sorts: deepClone(State.sorts) };
+async function makeSnapshot(forcedId, deferSync = false) {
+  const snap = { id: forcedId || uid(), ts: now(), by: CLIENT_ID, orders: deepClone(State.orders), sorts: deepClone(State.sorts), settings: deepClone(State.settings) };
   State.snapshots.unshift(snap);
   const cutoff = now() - SNAPSHOT_RETENTION;
-  State.snapshots = State.snapshots.filter(s => s.ts > cutoff);
+  State.snapshots = State.snapshots.filter(s => s.ts > cutoff).slice(0, 50);
   await IDB.set('kv', 'snapshots', State.snapshots);
+  await Queue.push({ type: 'setSnapshot', id: snap.id, data: snap }, deferSync);
+  return snap.id;
+}
+function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function validDbKey(k) { return typeof k === 'string' && /^[A-Za-z0-9_-]{1,180}$/.test(k); }
+function normalizeOrders(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  Object.entries(raw).forEach(([id, src]) => {
+    if (!validDbKey(id) || !isPlainObject(src)) return;
+    const o = { ...src, id };
+    o.orderNumber = String(o.orderNumber == null ? '' : o.orderNumber).slice(0, 40);
+    o.fio = String(o.fio || '').slice(0, 200);
+    o.phone = String(o.phone || '').slice(0, 60);
+    o.email = String(o.email || '').slice(0, 254);
+    o.sum = String(o.sum == null ? '' : o.sum).slice(0, 30);
+    o.contactSource = String(o.contactSource || '').slice(0, 40);
+    o._version = Math.max(0, Number(o._version) || 0);
+    o._recentMutations = Array.isArray(o._recentMutations) ? o._recentMutations.filter(x => typeof x === 'string').slice(-10) : [];
+    o.bouquets = Array.isArray(o.bouquets) ? o.bouquets.slice(0, 300).map(b => {
+      b = isPlainObject(b) ? b : {};
+      return {
+        ...b,
+        qty: Math.max(1, Math.min(1000, Math.floor(Number(b.qty) || 1))),
+        packaging: String(b.packaging || '').slice(0, 60),
+        date: String(b.date || '').slice(0, 20),
+        time: String(b.time || '').slice(0, 20),
+        delivery: b.delivery === 'yes' ? 'yes' : 'no',
+        address: String(b.address || '').slice(0, 500),
+        assembled: b.assembled === 'yes' ? 'yes' : 'no',
+        issued: b.issued === 'yes' ? 'yes' : 'no',
+        paid: b.paid === 'yes' ? 'yes' : 'no',
+        sorts: Array.isArray(b.sorts) ? b.sorts.slice(0, 100).map(sr => ({
+          sortId: String(sr?.sortId || '').slice(0, 200),
+          qty: Math.max(0, Math.min(1000000, Number(sr?.qty) || 0))
+        })) : []
+      };
+    }) : [];
+    out[id] = o;
+  });
+  return out;
+}
+function normalizeSorts(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  Object.entries(raw).forEach(([id, src]) => {
+    if (!validDbKey(id) || !isPlainObject(src)) return;
+    out[id] = { ...src, id, name: String(src.name || '').slice(0, 120), total: Math.max(0, Number(src.total) || 0), defect: Math.max(0, Number(src.defect) || 0), archived: !!src.archived, _version: Math.max(0, Number(src._version) || 0), _recentMutations: Array.isArray(src._recentMutations) ? src._recentMutations.filter(x => typeof x === 'string').slice(-10) : [] };
+  });
+  return out;
+}
+function hasMutation(record, queueId) { return !!record && !!queueId && (record._mutationId === queueId || (Array.isArray(record._recentMutations) && record._recentMutations.includes(queueId))); }
+function appendMutation(record, queueId) { const ids = Array.isArray(record?._recentMutations) ? record._recentMutations.filter(x => typeof x === 'string') : []; return [...ids.filter(x => x !== queueId), queueId].slice(-10); }
+function normalizeSettings(raw) {
+  const s = isPlainObject(raw) ? raw : {};
+  return { theme: s.theme === 'dark' ? 'dark' : 'light', font: ['s','m','l'].includes(s.font) ? s.font : 'm', _version: Math.max(0, Number(s._version) || 0) };
+}
+async function rebuildVisibleData() {
+  const q = await Queue.list();
+  let orders = deepClone(State.serverOrders || {});
+  let sorts = deepClone(State.serverSorts || {});
+  let settings = { ...normalizeSettings(State.serverSettings) };
+  let activity = [...(State.serverActionLog || [])];
+  let snapshots = [...(State.serverSnapshots || [])];
+  for (const op of q) {
+    if (op.type === 'setOrder' && op.data) orders[op.id] = op.data;
+    else if (op.type === 'delOrder') delete orders[op.id];
+    else if (op.type === 'updateOrder' && op.data) orders[op.id] = { ...(orders[op.id] || {}), ...op.data };
+    else if (op.type === 'setSort' && op.data) sorts[op.id] = op.data;
+    else if (op.type === 'delSort') delete sorts[op.id];
+    else if (op.type === 'updateSort' && op.data) sorts[op.id] = { ...(sorts[op.id] || {}), ...op.data };
+    else if (op.type === 'rollback' || op.type === 'replaceAll') {
+      orders = deepClone(op.orders || {}); sorts = deepClone(op.sorts || {});
+      if (op.settings) settings = normalizeSettings(op.settings);
+      if (Array.isArray(op.activityLog)) activity = [...op.activityLog];
+      if (Array.isArray(op.snapshots)) snapshots = [...op.snapshots];
+    } else if ((op.type === 'setSettings' || op.type === 'initSettings') && op.data) settings = normalizeSettings(op.data);
+    else if (op.type === 'setActivity' && op.data) activity = [op.data, ...activity.filter(x => x.id !== op.id)].sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+    else if (op.type === 'setActivityBatch' && Array.isArray(op.data)) activity = [...op.data, ...activity].sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+    else if (op.type === 'setSnapshotBatch' && Array.isArray(op.data)) snapshots = [...op.data, ...snapshots].sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+    else if (op.type === 'setSnapshot' && op.data) snapshots = [op.data, ...snapshots.filter(x => x.id !== op.id)].sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+  }
+  State.orders = normalizeOrders(orders);
+  State.sorts = normalizeSorts(sorts);
+  State.settings = normalizeSettings(settings);
+  State.actionLog = activity.sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+  State.snapshots = snapshots.sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+  State.pendingCount = q.length;
+  await Promise.all([
+    IDB.set('kv', 'cacheOrders', State.serverOrders || {}),
+    IDB.set('kv', 'cacheSorts', State.serverSorts || {}),
+    IDB.set('kv', 'cacheSettings', State.serverSettings || {}),
+    IDB.set('kv', 'cacheActionLog', State.serverActionLog || []),
+    IDB.set('kv', 'cacheSnapshots', State.serverSnapshots || [])
+  ]);
+  applyTheme(State.settings.theme, false);
+  applyFont(State.settings.font, false);
+  updateSyncIndicator();
+  renderCurrentSection();
+}
+function confirmAsync(message, title) {
+  return new Promise(resolve => Modal.confirm(message, () => resolve(true), () => resolve(false)));
+}
+function uniqueOrderNumber(requested, orders) {
+  const base = String(requested || '1');
+  const used = Object.values(orders || {}).map(o => String(o?.orderNumber ?? ''));
+  const has = value => used.some(existing => sameOrderNumber(existing, value));
+  if (!has(base)) return base;
+  let suffix = 1;
+  while (has(base + '.' + suffix)) suffix++;
+  return base + '.' + suffix;
+}
+async function allocateServerOrderNumber() {
+  const db = State.fb.db, { ref, get, runTransaction } = State.fb;
+  const snap = await get(ref(db, 'orders'));
+  let max = 0;
+  Object.values(snap.val() || {}).forEach(o => { const n = parseOrderNum(o?.orderNumber); if (n > max) max = n; });
+  const tx = await runTransaction(ref(db, 'counters/lastOrder'), current => Math.max(Number(current) || 0, max) + 1, { applyLocally: false });
+  if (!tx.committed) throw new Error('Не удалось получить номер заказа');
+  return String(tx.snapshot.val());
+}
+async function applyVersionedRecord(path, op, expectedVersion) {
+  const { ref, runTransaction, get } = State.fb, db = State.fb.db;
+  const recordRef = ref(db, path);
+  const already = await get(recordRef);
+  if (hasMutation(already.val(), op.queueId)) return { value: already.val(), alreadyApplied: true };
+  let tx = await runTransaction(recordRef, current => {
+    if (hasMutation(current, op.queueId)) return current;
+    const version = Math.max(0, Number(current?._version) || 0);
+    if (version !== expectedVersion) return;
+    return { ...op.data, _version: version + 1, _updatedBy: CLIENT_ID, _mutationId: op.queueId, _recentMutations: appendMutation(current, op.queueId), updatedAt: op.data.updatedAt || now() };
+  }, { applyLocally: false });
+  if (!tx.committed) {
+    const latest = tx.snapshot.val();
+    const latestVersion = Math.max(0, Number(latest?._version) || 0);
+    if (!await confirmAsync('Эта запись уже изменена на другом устройстве. Заменить чужую версию данными с этого устройства?')) return { cancelled: true };
+    tx = await runTransaction(recordRef, current => ({ ...op.data, _version: Math.max(0, Number(current?._version) || 0) + 1, _updatedBy: CLIENT_ID, _mutationId: op.queueId, _recentMutations: appendMutation(current, op.queueId), updatedAt: now() }), { applyLocally: false });
+    if (!tx.committed) throw new Error('Не удалось сохранить запись после разрешения конфликта');
+  }
+  return { value: tx.snapshot.val() };
+}
+async function applyVersionedDelete(path, op, expectedVersion) {
+  const { ref, runTransaction } = State.fb, db = State.fb.db;
+  const recordRef = ref(db, path);
+  let tx = await runTransaction(recordRef, current => {
+    if (current == null) return null;
+    if (Math.max(0, Number(current?._version) || 0) !== expectedVersion) return;
+    return null;
+  }, { applyLocally: false });
+  if (!tx.committed) {
+    if (!await confirmAsync('Запись была изменена на другом устройстве. Всё равно удалить её?')) return { cancelled: true };
+    tx = await runTransaction(recordRef, () => null, { applyLocally: false });
+    if (!tx.committed) throw new Error('Не удалось удалить запись');
+  }
+  return { deleted: true };
+}
+async function applyOrderWrite(op) {
+  const { ref, runTransaction } = State.fb, db = State.fb.db;
+  let expected = Math.max(0, Number(op.expectedVersion) || 0);
+  if (op.data && String(op.data.orderNumber || '').startsWith('ОФ-')) op.data.orderNumber = await allocateServerOrderNumber();
+  if (op.isCreate || op.checkNumberUnique || op.checkInventory) {
+    const ordersRef = ref(db, 'orders');
+    const sortsSnapshot = op.checkInventory ? await State.fb.get(ref(db, 'sorts')) : null;
+    const sortsForCheck = op.checkInventory ? normalizeSorts(sortsSnapshot.val() || {}) : {};
+    const already = await State.fb.get(ordersRef);
+    if (hasMutation(already.val()?.[op.id], op.queueId)) { State.serverOrders = normalizeOrders(already.val() || {}); return { value: State.serverOrders[op.id], alreadyApplied: true }; }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const tx = await runTransaction(ordersRef, current => {
+        const map = isPlainObject(current) ? { ...current } : {};
+        const existing = map[op.id];
+        const version = Math.max(0, Number(existing?._version) || 0);
+        if (hasMutation(existing, op.queueId)) return map;
+        if (op.isCreate ? !!existing : version !== expected) return;
+        if (op.checkInventory && !op.allowShortage && getInventoryShortagesFromMaps(map, sortsForCheck, op.id, op.data).length) return;
+        const duplicate = Object.entries(map).some(([id, item]) => id !== op.id && sameOrderNumber(item?.orderNumber, op.data.orderNumber));
+        if (duplicate) return;
+        map[op.id] = { ...op.data, _version: version + 1, _updatedBy: CLIENT_ID, _mutationId: op.queueId, _recentMutations: appendMutation(existing, op.queueId), updatedAt: op.data.updatedAt || now() };
+        return map;
+      }, { applyLocally: false });
+      if (tx.committed) {
+        State.serverOrders = normalizeOrders(tx.snapshot.val() || {});
+        return { value: State.serverOrders[op.id] };
+      }
+      const latestMap = tx.snapshot.val() || {};
+      const latestRecord = latestMap[op.id];
+      const latestVersion = Math.max(0, Number(latestRecord?._version) || 0);
+      if (op.checkInventory && !op.allowShortage) {
+        const shortages = getInventoryShortagesFromMaps(latestMap, sortsForCheck, op.id, op.data);
+        if (shortages.length) {
+          const detail = shortages.map(x => x.name + ': нужно ' + x.requested + ', доступно ' + x.available + (x.deficit > 0 ? ', не хватает ' + x.deficit : '')).join('\n');
+          if (!await confirmAsync('На сервере обнаружена нехватка остатков:\n' + detail + '\n\nСохранить заказ всё равно?')) return { cancelled: true };
+          op.allowShortage = true;
+          continue;
+        }
+      }
+      if (!op.isCreate && latestVersion !== expected) {
+        const message = latestRecord
+          ? 'Заказ изменён другим пользователем. Перезаписать его данными с этого устройства?'
+          : 'Заказ удалён другим пользователем. Создать его заново с вашими данными?';
+        if (!await confirmAsync(message)) return { cancelled: true };
+        expected = latestVersion;
+      } else if (op.isCreate && latestRecord) {
+        throw new Error('Не удалось создать заказ: совпал внутренний ID');
+      }
+      const duplicate = Object.entries(latestMap).some(([id, item]) => id !== op.id && sameOrderNumber(item?.orderNumber, op.data.orderNumber));
+      if (duplicate) {
+        const nextNumber = uniqueOrderNumber(op.data.orderNumber, latestMap);
+        toast('Номер заказа уже занят. Присвоен номер ' + nextNumber, 'warn', 5000);
+        op.data.orderNumber = nextNumber;
+      }
+    }
+    throw new Error('Не удалось сохранить заказ после нескольких попыток. Повторите синхронизацию.');
+  }
+  const result = await applyVersionedRecord('orders/' + op.id, op, expected);
+  if (result.cancelled) return result;
+  State.serverOrders[op.id] = result.value;
+  return result;
 }
 
+// Вход через Firebase Authentication не используется. Доступ определяется правилами Realtime Database.
 async function initFirebase() {
   if (!window.FB) await new Promise(res => window.addEventListener('fb-ready', res, { once: true }));
   const { initializeApp, getDatabase } = window.FB;
   const firebaseConfig = {
-    apiKey: "AIzaSyABfjYdvuu4O0vkzw-Rhiv-efF3xtB_7JI",
+    apiKey: "AIzaSyABfjYdvuu0O4vkzw-Rhiv-efF3xtB_7JI",
     authDomain: "tulpann36.firebaseapp.com",
     databaseURL: FIREBASE_DB_URL,
     projectId: "tulpann36",
@@ -634,13 +851,65 @@ async function initFirebase() {
   State.fb.set(myPresence, { at: window.FB.serverTimestamp(), online: true });
   State.fb.onDisconnect(myPresence).remove();
 
-  State.fb.onValue(State.fb.ref(db, 'orders'), (snap) => { State.orders = snap.val() || {}; renderCurrentSection(); updateSyncIndicator(); });
-  State.fb.onValue(State.fb.ref(db, 'sorts'), (snap) => { State.sorts = snap.val() || {}; renderCurrentSection(); });
-  State.fb.onValue(State.fb.ref(db, 'meta/lastRollback'), (snap) => {
-    const v = snap.val();
-    if (v && v.ts && v.ts > State.lastRollbackTs && v.by !== CLIENT_ID) { State.lastRollbackTs = v.ts; toast('Другой пользователь откатил данные до ' + fmtDateTime(v.targetTs), 'warn', 6000); }
+  State.fb.onValue(State.fb.ref(db, 'orders'), async snap => {
+    State.serverOrders = normalizeOrders(snap.val() || {});
+    await IDB.set('kv', 'cacheOrders', State.serverOrders);
+    await rebuildVisibleData();
   });
-  State.fb.onValue(State.fb.ref(db, 'notifications'), (snap) => {
+  State.fb.onValue(State.fb.ref(db, 'sorts'), async snap => {
+    State.serverSorts = normalizeSorts(snap.val() || {});
+    await IDB.set('kv', 'cacheSorts', State.serverSorts);
+    await rebuildVisibleData();
+  });
+  let settingsInitQueued = false;
+  State.fb.onValue(State.fb.ref(db, 'settings'), async snap => {
+    if (snap.val() == null && !settingsInitQueued) {
+      settingsInitQueued = true;
+      await Queue.push({ type: 'initSettings', id: 'global', data: normalizeSettings(State.serverSettings) });
+      return;
+    }
+    State.serverSettings = normalizeSettings(snap.val() || State.serverSettings);
+    await IDB.set('kv', 'cacheSettings', State.serverSettings);
+    await rebuildVisibleData();
+  });
+  let migratedLegacyActivity = false;
+  State.fb.onValue(State.fb.ref(db, 'activityLog'), async snap => {
+    const remote = snap.val() || {};
+    if (!migratedLegacyActivity && !Object.keys(remote).length && State.serverActionLog.length) {
+      migratedLegacyActivity = true;
+      const legacy = State.serverActionLog.map(x => ({ ...x, id: validDbKey(String(x.id || '')) ? String(x.id) : uid(), by: x.by || CLIENT_ID }));
+      State.serverActionLog = [];
+      await Queue.push({ type: 'setActivityBatch', id: uid(), data: legacy });
+      return;
+    }
+    migratedLegacyActivity = true;
+    State.serverActionLog = Object.values(remote).filter(isPlainObject).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+    await IDB.set('kv', 'cacheActionLog', State.serverActionLog);
+    await rebuildVisibleData();
+  });
+  let migratedLegacySnapshots = false;
+  State.fb.onValue(State.fb.ref(db, 'snapshots'), async snap => {
+    const remote = snap.val() || {};
+    if (!migratedLegacySnapshots && !Object.keys(remote).length && State.serverSnapshots.length) {
+      migratedLegacySnapshots = true;
+      const legacy = State.serverSnapshots.slice(0,20).map(x => ({ ...x, id: validDbKey(String(x.id || '')) ? String(x.id) : 'legacy_' + uid(), by: x.by || CLIENT_ID, orders: normalizeOrders(x.orders || {}), sorts: normalizeSorts(x.sorts || {}), settings: normalizeSettings(x.settings || State.settings) }));
+      State.serverSnapshots = [];
+      await Queue.push({ type: 'setSnapshotBatch', id: uid(), data: legacy });
+      return;
+    }
+    migratedLegacySnapshots = true;
+    State.serverSnapshots = Object.values(remote).filter(x => isPlainObject(x) && x.orders && x.sorts).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+    await IDB.set('kv', 'cacheSnapshots', State.serverSnapshots);
+    await rebuildVisibleData();
+  });
+  State.fb.onValue(State.fb.ref(db, 'meta/lastRollback'), snap => {
+    const v = snap.val();
+    if (v && v.ts && v.ts > State.lastRollbackTs && v.by !== CLIENT_ID) {
+      State.lastRollbackTs = v.ts;
+      toast('Другой пользователь откатил данные до ' + fmtDateTime(v.targetTs), 'warn', 6000);
+    }
+  });
+  State.fb.onValue(State.fb.ref(db, 'notifications'), snap => {
     const data = snap.val() || {};
     Object.entries(data).forEach(([id, n]) => {
       if (n && n.to && n.to.includes(CLIENT_ID) && !n.seenBy?.[CLIENT_ID]) {
@@ -650,44 +919,255 @@ async function initFirebase() {
       }
     });
   });
+  Queue.trySyncSoon();
 }
 
 const Queue = (() => {
-  const KEY = 'syncQueue'; let syncTimer = null;
-  async function list() { return (await IDB.get('kv', KEY)) || []; }
-  async function save(q) { await IDB.set('kv', KEY, q); State.pendingCount = q.length; updateSyncIndicator(); }
-  async function push(op) { const q = await list(); op.id = op.id || uid(); op.ts = now(); q.push(op); await save(q); trySyncSoon(); }
+  const KEY = 'syncQueue';
+  let processPromise = null;
+  let mutationTail = Promise.resolve();
+  let batchDepth = 0;
+  async function list() {
+    const stored = (await IDB.get('kv', KEY)) || [];
+    const q = Array.isArray(stored) ? stored.filter(op => op && typeof op === 'object') : [];
+    let changed = !Array.isArray(stored) || q.length !== stored.length;
+    const needsVersionMigration = q.some(op => op && ['setOrder','delOrder','setSort','delSort'].includes(op.type) && op.expectedVersion == null);
+    const cachedOrders = needsVersionMigration ? (await IDB.get('kv', 'cacheOrders')) || {} : {};
+    const cachedSorts = needsVersionMigration ? (await IDB.get('kv', 'cacheSorts')) || {} : {};
+    const orderVersions = Object.fromEntries(Object.entries(cachedOrders).map(([id, o]) => [id, Number(o?._version) || 0]));
+    const sortVersions = Object.fromEntries(Object.entries(cachedSorts).map(([id, o]) => [id, Number(o?._version) || 0]));
+    q.forEach(op => {
+      if (!op || typeof op !== 'object') return;
+      if (!op.queueId) { op.queueId = 'legacy_' + uid(); changed = true; }
+      if (op.expectedVersion == null && op.type === 'setOrder') {
+        op.expectedVersion = orderVersions[op.id] || 0;
+        op.checkNumberUnique = true;
+        orderVersions[op.id] = op.expectedVersion + 1; changed = true;
+      } else if (op.expectedVersion == null && op.type === 'delOrder') {
+        op.expectedVersion = orderVersions[op.id] || 0; delete orderVersions[op.id]; changed = true;
+      } else if (op.expectedVersion == null && op.type === 'setSort') {
+        op.expectedVersion = sortVersions[op.id] || 0; sortVersions[op.id] = op.expectedVersion + 1; changed = true;
+      } else if (op.expectedVersion == null && op.type === 'delSort') {
+        op.expectedVersion = sortVersions[op.id] || 0; delete sortVersions[op.id]; changed = true;
+      }
+    });
+    if (changed) await IDB.set('kv', KEY, q);
+    return q;
+  }
+  async function save(q) {
+    await IDB.set('kv', KEY, q);
+    State.pendingCount = q.length;
+    updateSyncIndicator();
+  }
+  function mutate(fn) {
+    const run = mutationTail.then(async () => {
+      const current = await list();
+      const next = fn(current) || current;
+      await save(next);
+      return next;
+    });
+    mutationTail = run.catch(() => {});
+    return run;
+  }
+  async function batch(fn) {
+    if (processPromise) await processPromise;
+    batchDepth++;
+    try { return await fn(); }
+    finally { batchDepth--; if (!batchDepth) trySyncSoon(); }
+  }
+  async function push(op, deferSync = false) {
+    op.queueId = op.queueId || uid(); op.ts = now();
+    await mutate(q => { q.push(op); return q; });
+    await rebuildVisibleData();
+    if (!deferSync) trySyncSoon();
+    return op.queueId;
+  }
+  async function clearAndPush(op) {
+    if (processPromise) await processPromise;
+    op.queueId = op.queueId || uid(); op.ts = now();
+    await mutate(() => [op]);
+    await rebuildVisibleData();
+    trySyncSoon();
+  }
+  async function removeQueued(queueId) {
+    await mutate(q => q.filter(op => op.queueId !== queueId));
+  }
+  async function discardLinkedRecords(op) {
+    if (!op.actionId && !op.snapshotId) return;
+    await mutate(q => q.filter(item => !(op.actionId && item.type === 'setActivity' && item.id === op.actionId) && !(op.snapshotId && item.type === 'setSnapshot' && item.id === op.snapshotId)));
+    if (op.actionId) State.actionLog = State.actionLog.filter(x => x.id !== op.actionId);
+    if (op.snapshotId) State.snapshots = State.snapshots.filter(x => x.id !== op.snapshotId);
+    await Promise.all([IDB.set('kv', 'actionlog', State.actionLog), IDB.set('kv', 'snapshots', State.snapshots)]);
+  }
   async function process() {
-    if (State.syncing || !State.online || !State.firebaseReady) return;
-    const q = await list(); if (!q.length) return;
-    State.syncing = true; updateSyncIndicator();
-    const remaining = [];
-    for (const op of q) {
-      try { await applyOp(op); await logSync('Отправлено: ' + describeOp(op)); }
-      catch (e) { console.warn('sync fail', op, e); remaining.push(op); showNetworkErrorToast(); }
-    }
-    await save(remaining); State.syncing = false; State.lastSyncAt = now(); updateSyncIndicator();
-    if (!remaining.length) { State.syncWarnShown = false; const badge = document.getElementById('sync-badge'); if (badge) badge.classList.add('hide'); }
+    if (processPromise) return processPromise;
+    if (!State.online || !State.firebaseReady || batchDepth > 0) return false;
+    processPromise = (async () => {
+      State.syncing = true; State.lastSyncError = ''; updateSyncIndicator();
+      let hadError = false;
+      try {
+        while (State.online && State.firebaseReady && batchDepth === 0) {
+          const q = await list();
+          if (!q.length) break;
+          const op = q[0];
+          try {
+            const result = await applyOp(op);
+            await removeQueued(op.queueId);
+            if (result?.cancelled) await discardLinkedRecords(op);
+            await logSync((result?.cancelled ? 'Отменено: ' : 'Отправлено: ') + describeOp(op));
+            await rebuildVisibleData();
+          } catch (e) {
+            hadError = true; State.lastSyncError = e?.message || String(e);
+            console.warn('sync fail', op, e);
+            await logSync('Ошибка отправки ' + describeOp(op) + ': ' + State.lastSyncError);
+            showNetworkErrorToast();
+            break;
+          }
+        }
+      } finally {
+        State.syncing = false;
+        if (!hadError && State.pendingCount === 0) {
+          State.lastSyncAt = now(); State.syncWarnShown = false;
+          const badge = document.getElementById('sync-badge'); if (badge) badge.classList.add('hide');
+        }
+        updateSyncIndicator();
+        if (State.pendingCount > 0 && State.online && State.firebaseReady && !hadError) trySyncSoon();
+      }
+      return !hadError && State.pendingCount === 0;
+    })().finally(() => { processPromise = null; });
+    return processPromise;
   }
   async function applyOp(op) {
-    const { ref, set, update, remove } = State.fb; const db = State.fb.db;
-    if (op.type === 'setOrder') await set(ref(db, 'orders/' + op.id), op.data);
-    else if (op.type === 'updateOrder') await update(ref(db, 'orders/' + op.id), op.data);
-    else if (op.type === 'delOrder') await remove(ref(db, 'orders/' + op.id));
-    else if (op.type === 'setSort') await set(ref(db, 'sorts/' + op.id), op.data);
-    else if (op.type === 'updateSort') await update(ref(db, 'sorts/' + op.id), op.data);
-    else if (op.type === 'delSort') await remove(ref(db, 'sorts/' + op.id));
-    else if (op.type === 'setCounter') await set(ref(db, 'counters/lastOrder'), op.data);
-    else if (op.type === 'rollback') { await set(ref(db, 'orders'), op.orders || {}); await set(ref(db, 'sorts'), op.sorts || {}); await set(ref(db, 'meta/lastRollback'), { ts: now(), targetTs: op.targetTs, by: CLIENT_ID }); }
-    else if (op.type === 'notify') await set(ref(db, 'notifications/' + op.id), op.data);
+    const { ref, set, update, remove, get, runTransaction } = State.fb;
+    const db = State.fb.db;
+    if (op.type === 'setOrder') return applyOrderWrite(op);
+    if (op.type === 'updateOrder') { const snap = await get(ref(db, 'orders/' + op.id)); const current = snap.val() || {}; const merged = { ...current, ...(op.data || {}) }; const r = await applyVersionedRecord('orders/' + op.id, { ...op, data: merged }, Number(current._version) || 0); if (!r.cancelled) State.serverOrders[op.id] = r.value; return r; }
+    if (op.type === 'updateSort') { const snap = await get(ref(db, 'sorts/' + op.id)); const current = snap.val() || {}; const merged = { ...current, ...(op.data || {}) }; const r = await applyVersionedRecord('sorts/' + op.id, { ...op, data: merged }, Number(current._version) || 0); if (!r.cancelled) State.serverSorts[op.id] = r.value; return r; }
+    if (op.type === 'setCounter') { await set(ref(db, 'counters/lastOrder'), Number(op.data) || 0); return {}; }
+    if (op.type === 'delOrder') {
+      const result = await applyVersionedDelete('orders/' + op.id, op, Number(op.expectedVersion) || 0);
+      if (!result.cancelled) delete State.serverOrders[op.id];
+      return result;
+    }
+    if (op.type === 'setSort') {
+      const result = await applyVersionedRecord('sorts/' + op.id, op, Number(op.expectedVersion) || 0);
+      if (!result.cancelled) State.serverSorts[op.id] = result.value;
+      return result;
+    }
+    if (op.type === 'delSort') {
+      const result = await applyVersionedDelete('sorts/' + op.id, op, Number(op.expectedVersion) || 0);
+      if (!result.cancelled) delete State.serverSorts[op.id];
+      return result;
+    }
+    if (op.type === 'initSettings') {
+      const tx = await runTransaction(ref(db, 'settings'), current => current == null ? { ...op.data, _version: 1, _updatedBy: CLIENT_ID, _mutationId: op.queueId } : current, { applyLocally: false });
+      if (!tx.committed) throw new Error('Не удалось инициализировать общие настройки');
+      State.serverSettings = normalizeSettings(tx.snapshot.val());
+      return {};
+    }
+    if (op.type === 'setSettings') {
+      const result = await applyVersionedRecord('settings', op, Number(op.expectedVersion) || 0);
+      if (!result.cancelled) State.serverSettings = normalizeSettings(result.value);
+      return result;
+    }
+    if (op.type === 'setActivity' || op.type === 'setActivityBatch') {
+      if (op.type === 'setActivity') await set(ref(db, 'activityLog/' + op.id), op.data);
+      else { const map = Object.fromEntries((op.data || []).filter(x => x && validDbKey(String(x.id || ''))).map(x => [String(x.id), x])); await update(ref(db, 'activityLog'), map); }
+      const snap = await get(ref(db, 'activityLog'));
+      const entries = Object.entries(snap.val() || {}).sort((a,b) => (b[1]?.ts||0)-(a[1]?.ts||0));
+      for (const [oldId] of entries.slice(500)) await remove(ref(db, 'activityLog/' + oldId));
+      State.serverActionLog = entries.slice(0,500).map(x => x[1]);
+      return {};
+    }
+    if (op.type === 'setSnapshot' || op.type === 'setSnapshotBatch') {
+      if (op.type === 'setSnapshot') await set(ref(db, 'snapshots/' + op.id), op.data);
+      else { const map = Object.fromEntries((op.data || []).filter(x => x && validDbKey(String(x.id || ''))).map(x => [String(x.id), x])); await update(ref(db, 'snapshots'), map); }
+      const snap = await get(ref(db, 'snapshots'));
+      const all = Object.entries(snap.val() || {}).sort((a,b) => (b[1]?.ts||0)-(a[1]?.ts||0));
+      for (const [id] of all.slice(20)) await remove(ref(db, 'snapshots/' + id));
+      State.serverSnapshots = all.slice(0,20).map(x => x[1]);
+      return {};
+    }
+    if (op.type === 'rollback' || op.type === 'replaceAll') {
+      const appliedRef = ref(db, 'meta/appliedBulkOps/' + op.queueId);
+      const applied = await get(appliedRef);
+      if (applied.val() === true) {
+        const [ordersSnap, sortsSnap, settingsSnap, activitySnap, snapshotsSnap] = await Promise.all([
+          get(ref(db, 'orders')), get(ref(db, 'sorts')), get(ref(db, 'settings')), get(ref(db, 'activityLog')), get(ref(db, 'snapshots'))
+        ]);
+        State.serverOrders = normalizeOrders(ordersSnap.val() || {});
+        State.serverSorts = normalizeSorts(sortsSnap.val() || {});
+        State.serverSettings = normalizeSettings(settingsSnap.val() || State.serverSettings);
+        State.serverActionLog = Object.values(activitySnap.val() || {}).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+        State.serverSnapshots = Object.values(snapshotsSnap.val() || {}).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+        return { alreadyApplied: true };
+      }
+      const before = op.previous || { orders: State.serverOrders, sorts: State.serverSorts, settings: State.serverSettings };
+      const snapId = 'before_' + op.queueId;
+      const beforeSnapshot = { id: snapId, ts: now(), by: CLIENT_ID, orders: before.orders || {}, sorts: before.sorts || {}, settings: before.settings || {} };
+      if (op.type === 'rollback' || !Array.isArray(op.snapshots)) await set(ref(db, 'snapshots/' + snapId), beforeSnapshot);
+      const [currentOrdersSnap, currentSortsSnap, currentSettingsSnap] = await Promise.all([get(ref(db, 'orders')), get(ref(db, 'sorts')), get(ref(db, 'settings'))]);
+      const currentOrders = currentOrdersSnap.val() || {}, currentSorts = currentSortsSnap.val() || {};
+      const currentSettings = currentSettingsSnap.val() || {};
+      const restoredOrders = normalizeOrders(op.orders || {});
+      let allocatedTemporaryNumbers = false;
+      for (const [id, restored] of Object.entries(restoredOrders)) {
+        if (String(restored.orderNumber || '').startsWith('ОФ-')) { restored.orderNumber = await allocateServerOrderNumber(); allocatedTemporaryNumbers = true; }
+        const currentVersion = Math.max(0, Number(currentOrders[id]?._version) || 0);
+        restored._version = Math.max(currentVersion, Number(restored._version) || 0) + 1;
+        restored._updatedBy = CLIENT_ID; restored._mutationId = op.queueId; restored._recentMutations = appendMutation(currentOrders[id], op.queueId);
+      }
+      const restoredSorts = normalizeSorts(op.sorts || {});
+      for (const [id, restored] of Object.entries(restoredSorts)) {
+        const currentVersion = Math.max(0, Number(currentSorts[id]?._version) || 0);
+        restored._version = Math.max(currentVersion, Number(restored._version) || 0) + 1;
+        restored._updatedBy = CLIENT_ID; restored._mutationId = op.queueId; restored._recentMutations = appendMutation(currentSorts[id], op.queueId);
+      }
+      const restoredSettings = normalizeSettings(op.settings || State.settings);
+      restoredSettings._version = Math.max(Number(currentSettings._version) || 0, Number(restoredSettings._version) || 0) + 1;
+      restoredSettings._updatedBy = CLIENT_ID; restoredSettings._mutationId = op.queueId;
+      op.orders = restoredOrders; op.sorts = restoredSorts; op.settings = restoredSettings;
+      await mutate(q => { const queued = q.find(x => x.queueId === op.queueId); if (queued) { queued.orders = restoredOrders; queued.sorts = restoredSorts; queued.settings = restoredSettings; } return q; });
+      const maxNum = Object.values(restoredOrders).reduce((m,o) => Math.max(m, parseOrderNum(o?.orderNumber)), 0);
+      const activityMap = Array.isArray(op.activityLog) ? Object.fromEntries(op.activityLog.filter(x => x && x.id && validDbKey(String(x.id))).map(x => [String(x.id), x])) : null;
+      const values = {
+        orders: restoredOrders,
+        sorts: restoredSorts,
+        settings: restoredSettings,
+        'counters/lastOrder': maxNum,
+        'meta/lastRollback': { ts: now(), targetTs: op.targetTs || op.ts, by: CLIENT_ID },
+        ['meta/appliedBulkOps/' + op.queueId]: true
+      };
+      if (activityMap) values.activityLog = activityMap;
+      if (op.type === 'replaceAll' && Array.isArray(op.snapshots)) {
+        const snapshotItems = [...op.snapshots, beforeSnapshot].filter(x => x && validDbKey(String(x.id || ''))).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+        values.snapshots = Object.fromEntries(snapshotItems.map(x => [String(x.id), x]));
+      }
+      await update(ref(db), values);
+      State.serverOrders = values.orders; State.serverSorts = values.sorts; State.serverSettings = values.settings;
+      if (activityMap) State.serverActionLog = Object.values(activityMap).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,500);
+      if (values.snapshots) State.serverSnapshots = Object.values(values.snapshots).sort((a,b) => (b.ts||0)-(a.ts||0)).slice(0,20);
+      return {};
+    }
+    if (op.type === 'notify') { await set(ref(db, 'notifications/' + op.id), op.data); return {}; }
+    throw new Error('Неизвестная операция синхронизации: ' + op.type);
   }
-  function describeOp(op) { const map = { setOrder: 'заказ', updateOrder: 'изм. заказа', delOrder: 'удал. заказа', setSort: 'сорт', updateSort: 'изм. сорта', delSort: 'удал. сорта', setCounter: 'счётчик', rollback: 'откат', notify: 'уведомление' }; return (map[op.type] || op.type) + ' ' + (op.id || ''); }
+  function describeOp(op) {
+    const map = { setOrder: 'заказ', updateOrder: 'изм. заказа', updateSort: 'изм. сорта', setCounter: 'счётчик', delOrder: 'удал. заказа', setSort: 'сорт', delSort: 'удал. сорта', setSettings: 'настройки', initSettings: 'начальные настройки', setActivity: 'история', setActivityBatch: 'история', setSnapshot: 'снимок', setSnapshotBatch: 'снимки', rollback: 'откат', replaceAll: 'восстановление', notify: 'уведомление' };
+    return (map[op.type] || op.type) + ' ' + (op.id || '');
+  }
+  let syncTimer = null;
   function trySyncSoon() { if (syncTimer) return; syncTimer = setTimeout(() => { syncTimer = null; process(); }, 500); }
   function startAuto() {
     setInterval(process, SYNC_INTERVAL);
-    setInterval(() => { if (State.pendingCount > 0 && now() - State.lastSyncAt > SYNC_WARN_DELAY && !State.syncWarnShown) { State.syncWarnShown = true; showNetworkErrorToast(); const badge = document.getElementById('sync-badge'); if (badge) { badge.classList.remove('hide'); badge.classList.add('warn'); } } }, 5000);
+    setInterval(() => {
+      if (State.pendingCount > 0 && now() - State.lastSyncAt > SYNC_WARN_DELAY && !State.syncWarnShown) {
+        State.syncWarnShown = true; showNetworkErrorToast();
+        const badge = document.getElementById('sync-badge'); if (badge) { badge.classList.remove('hide'); badge.classList.add('warn'); }
+      }
+    }, 5000);
   }
-  return { push, process, startAuto, trySyncSoon, list, applyOp };
+  return { push, batch, clearAndPush, process, startAuto, trySyncSoon, list, applyOp };
 })();
 
 function updateSyncIndicator() {
@@ -698,9 +1178,12 @@ function updateSyncIndicator() {
   const st = document.getElementById('sync-status-text');
   if (st) {
     if (!State.online) st.textContent = 'Офлайн (в очереди: ' + State.pendingCount + ')';
+    else if (!State.firebaseReady) st.textContent = 'Подключение к базе…';
     else if (State.syncing) st.textContent = 'Синхронизация…';
-    else if (State.pendingCount > 0) st.textContent = 'В очереди: ' + State.pendingCount;
+    else if (State.pendingCount > 0) st.textContent = 'Ожидает отправки: ' + State.pendingCount;
     else st.textContent = 'Синхронизировано ' + (State.lastSyncAt ? fmtTime(State.lastSyncAt) : '');
+    if (State.lastSyncError && State.pendingCount) st.title = State.lastSyncError;
+    else st.removeAttribute('title');
   }
 }
 
@@ -759,7 +1242,7 @@ function makeCardEl(o) {
     const first = bouquets[0];
     const allSameDate = bouquets.every(b => b.date === first.date && b.time === first.time);
     if (allSameDate) {
-      footerDateHtml = `📅 ${first.date ? formatDateForDisplay(first.date) : '--'} ${first.time ? '⏰ ' + escHtml(first.time) : ''}`;
+      footerDateHtml = `📅 ${first.date ? escHtml(formatDateForDisplay(first.date)) : '--'} ${first.time ? '⏰ ' + escHtml(first.time) : ''}`;
     } else {
       footerDateHtml = `📅 Разные даты (см. выше)`;
     }
@@ -798,7 +1281,7 @@ function makeCardEl(o) {
   card.querySelector('.msg-btn.tg').onclick = safeClick((e) => { e.stopPropagation(); openTg(phoneDigitsStr); });
   card.querySelector('.msg-btn.vk').onclick = safeClick((e) => { e.stopPropagation(); openVk(); });
   card.querySelector('.msg-btn.max').onclick = safeClick((e) => { e.stopPropagation(); openMax(phoneDigitsStr); });
-  card.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(phoneDigitsStr); });
+  card.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(o.email || ''); });
   card.querySelector('.card-edit').onclick = (e) => {
     e.stopPropagation();
     try { openOrderEditor(o.id); }
@@ -814,7 +1297,7 @@ function openWa(digits) { if (!digits) return toast('Нет номера', 'warn
 function openTg(digits) { if (!digits) return toast('Нет номера', 'warn'); window.open('https://t.me/+' + digits, '_blank'); }
 function openVk() { window.open('https://vk.com/im', '_blank'); }
 function openMax(digits) { if (!digits) return toast('Нет номера', 'warn'); window.open('https://max.ru/' + digits, '_blank'); }
-function openMail(digits) { window.open('mailto:' + (digits || ''), '_blank'); }
+function openMail(email) { if (!email || !String(email).includes('@')) return toast('В заказе не указан корректный email', 'warn'); window.open('mailto:' + encodeURIComponent(String(email)), '_blank'); }
 function openMap(address) { if (!address) return toast('Нет адреса', 'warn'); window.open('https://yandex.ru/maps/?text=' + encodeURIComponent(address), '_blank'); }
 
 function renderAccounting() {
@@ -849,8 +1332,8 @@ function renderPickup() {
 function sortRemain(sortId) {
   const s = State.sorts[sortId]; if (!s) return 0;
   let used = 0;
-  Object.values(State.orders).forEach(o => { (o.bouquets || []).forEach(b => { (b.sorts || []).forEach(sr => { if (sr.sortId === sortId) used += Number(sr.qty) || 0; }); }); });
-  return Math.max(0, (Number(s.total) || 0) - (Number(s.defect) || 0) - used);
+  Object.values(State.orders).forEach(o => { (o.bouquets || []).forEach(b => { (b.sorts || []).forEach(sr => { if (sr.sortId === sortId) used += (Number(sr.qty) || 0) * (Number(b.qty) || 1); }); }); });
+  return (Number(s.total) || 0) - (Number(s.defect) || 0) - used;
 }
 function renderSorts() {
   const wrap = document.getElementById('sorts-list'); if (!wrap) return;
@@ -862,19 +1345,24 @@ function renderSorts() {
     card.innerHTML = `
       <div class="sort-info">
         <div class="sort-name">${escHtml(s.name)}</div>
-        <div class="sort-stats"><span>Всего: <b>${Number(s.total) || 0}</b></span><span class="defect">Брак: ${Number(s.defect) || 0}</span><span class="remain">Остаток: ${remain}</span></div>
+        <div class="sort-stats"><span>Всего: <b>${Number(s.total) || 0}</b></span><span class="defect">Брак: ${Number(s.defect) || 0}</span><span class="${remain < 0 ? 'defect' : 'remain'}">${remain < 0 ? 'Не хватает: ' + Math.abs(remain) : 'Остаток: ' + remain}</span>${s.archived ? '<span class="defect">Архив</span>' : ''}</div>
       </div>
-      <div class="sort-actions"><button class="btn icon-only" data-act="edit" title="Редактировать">✏️</button><button class="btn icon-only" data-act="del" title="Удалить" style="color:var(--danger)">🗑️</button></div>
+      <div class="sort-actions"><button class="btn icon-only" data-act="edit" title="Редактировать">✏️</button><button class="btn icon-only" data-act="archive" title="${s.archived ? 'Вернуть из архива' : 'Архивировать'}">${s.archived ? '↩️' : '📦'}</button><button class="btn icon-only" data-act="del" title="Удалить" style="color:var(--danger)">🗑️</button></div>
     `;
     card.querySelector('[data-act="edit"]').onclick = safeClick(() => openSortEditor(s.id));
+    card.querySelector('[data-act="archive"]').onclick = safeClick(() => toggleSortArchive(s.id));
     card.querySelector('[data-act="del"]').onclick = safeClick(() => deleteSort(s.id));
     wrap.appendChild(card);
   });
 }
 function openSortEditor(sortId) {
-  const isNew = !sortId; const s = isNew ? { name: '', total: 0, defect: 0 } : State.sorts[sortId];
+  const isNew = !sortId;
+  const source = isNew ? { name: '', total: 0, defect: 0, archived: false } : State.sorts[sortId];
+  if (!source) return toast('Сорт не найден', 'warn');
+  const baseVersion = Number(source._version) || 0;
+  const s = deepClone(source);
   const body = document.createElement('div');
-  body.innerHTML = `<div class="form-group"><label>Название сорта</label><input type="text" id="sort-name-input" value="${escHtml(s.name || '')}" placeholder="Например: Розовый"></div><div class="form-group"><label>Всего штук</label><input type="number" id="sort-total-input" value="${Number(s.total) || 0}" min="0"></div><div class="form-group"><label>Брак (штук)</label><input type="number" id="sort-defect-input" value="${Number(s.defect) || 0}" min="0"></div>`;
+  body.innerHTML = `<div class="form-group"><label>Название сорта</label><input type="text" id="sort-name-input" value="${escHtml(s.name || '')}" placeholder="Например: Розовый"></div><div class="form-group"><label>Всего штук</label><input type="number" id="sort-total-input" value="${Number(s.total) || 0}" min="0" step="1"></div><div class="form-group"><label>Брак (штук)</label><input type="number" id="sort-defect-input" value="${Number(s.defect) || 0}" min="0" step="1"></div>`;
   const footer = document.createElement('div'); footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%';
   const cancel = document.createElement('button'); cancel.className = 'btn'; cancel.textContent = 'Отмена';
   const save = document.createElement('button'); save.className = 'btn primary'; save.textContent = 'Сохранить';
@@ -882,16 +1370,63 @@ function openSortEditor(sortId) {
   const m = Modal.open({ title: isNew ? 'Новый сорт' : 'Редактировать сорт', body, footer });
   cancel.onclick = () => m.close();
   save.onclick = safeClick(async () => {
-    const name = body.querySelector('#sort-name-input').value.trim(); const total = Number(body.querySelector('#sort-total-input').value) || 0; const defect = Number(body.querySelector('#sort-defect-input').value) || 0;
+    const name = body.querySelector('#sort-name-input').value.trim();
+    const total = Number(body.querySelector('#sort-total-input').value);
+    const defect = Number(body.querySelector('#sort-defect-input').value);
     if (!name) return toast('Введите название', 'warn');
-    const id = sortId || uid(); const data = { name, total, defect, updatedAt: now(), createdBy: s.createdBy || CLIENT_ID };
-    State.sorts[id] = { ...data, id }; await Queue.push({ type: 'setSort', id, data }); await logAction((isNew ? 'Добавлен сорт: ' : 'Изменён сорт: ') + name); await makeSnapshot(); m.close(); renderSorts(); toast('Сохранено', 'success');
+    if (!Number.isInteger(total) || total < 0 || !Number.isInteger(defect) || defect < 0 || defect > total) return toast('Проверьте количество и брак: значения должны быть целыми, а брак не может превышать общее количество', 'warn', 5000);
+    const id = sortId || uid();
+    let expectedVersion = baseVersion;
+    if (!isNew) {
+      const latest = State.sorts[id];
+      if (!latest) return toast('Сорт был удалён другим пользователем', 'warn');
+      const latestVersion = Number(latest._version) || 0;
+      if (latestVersion !== baseVersion) {
+        if (!await confirmAsync('Этот сорт изменён на другом устройстве. Перезаписать его данными из открытой формы?')) return;
+        expectedVersion = latestVersion;
+      }
+    }
+    const data = { ...s, name, total, defect, updatedAt: now(), createdBy: s.createdBy || CLIENT_ID, _version: expectedVersion + 1, _updatedBy: CLIENT_ID };
+    State.sorts[id] = { ...data, id };
+    const actionId = uid(), snapshotId = uid();
+    await Queue.push({ type: 'setSort', id, data, expectedVersion, actionId, snapshotId }, true);
+    await logAction((isNew ? 'Добавлен сорт: ' : 'Изменён сорт: ') + name, actionId, true);
+    await makeSnapshot(snapshotId, true);
+    Queue.trySyncSoon();
+    m.close(); renderSorts(); toast('Сохранено', 'success');
   });
 }
+function sortUsageQty(sortId, orderMap = State.orders) {
+  let used = 0;
+  Object.values(orderMap || {}).forEach(o => (o.bouquets || []).forEach(b => (b.sorts || []).forEach(sr => { if (sr.sortId === sortId) used += (Number(sr.qty) || 0) * (Number(b.qty) || 1); })));
+  return used;
+}
+async function toggleSortArchive(sortId) {
+  const current = State.sorts[sortId]; if (!current) return;
+  const expectedVersion = Number(current._version) || 0;
+  const data = { ...current, archived: !current.archived, updatedAt: now() };
+  data._version = expectedVersion + 1; data._updatedBy = CLIENT_ID;
+  State.sorts[sortId] = data;
+  const actionId = uid(), snapshotId = uid();
+  await Queue.batch(async () => {
+    await Queue.push({ type: 'setSort', id: sortId, data, expectedVersion, actionId, snapshotId }, true);
+    await logAction((data.archived ? 'Архивирован сорт: ' : 'Возвращён из архива сорт: ') + current.name, actionId, true);
+    await makeSnapshot(snapshotId, true);
+  });
+  renderSorts();
+}
 function deleteSort(sortId) {
-  Modal.confirm('Удалить сорт?', safeClick(async () => {
-    const name = State.sorts[sortId]?.name || ''; delete State.sorts[sortId];
-    await Queue.push({ type: 'delSort', id: sortId }); await logAction('Удалён сорт: ' + name); await makeSnapshot(); renderSorts(); toast('Удалено', 'success');
+  const sort = State.sorts[sortId]; if (!sort) return;
+  if (sortUsageQty(sortId) > 0) return Modal.alert('Этот сорт используется в заказах. Сначала архивируйте его — так старые заказы сохранят правильные названия и состав.');
+  const expectedVersion = Number(sort._version) || 0;
+  Modal.confirm('Удалить сорт «' + sort.name + '»?', safeClick(async () => {
+    delete State.sorts[sortId];
+    const actionId = uid(), snapshotId = uid();
+    await Queue.batch(async () => {
+      await Queue.push({ type: 'delSort', id: sortId, expectedVersion, actionId, snapshotId }, true);
+      await logAction('Удалён сорт: ' + sort.name, actionId, true); await makeSnapshot(snapshotId, true);
+    });
+    renderSorts(); toast('Удалено', 'success');
   }));
 }
 
@@ -944,18 +1479,32 @@ function renderDates() {
 function renderDelivery() {
   const wrap = document.getElementById('delivery-list'); if (!wrap) return;
   wrap.innerHTML = ''; const byDate = {};
-  Object.values(State.orders).forEach(o => { (o.bouquets || []).forEach(b => { if (b.delivery === 'yes' && b.date) { if (!byDate[b.date]) byDate[b.date] = []; byDate[b.date].push({ o, b }); } }); });
-  const dates = Object.keys(byDate).sort();
+  Object.values(State.orders).forEach(o => {
+    (o.bouquets || []).forEach((b, index) => {
+      if (b.delivery === 'yes') {
+        const dateKey = b.date || 'Без даты';
+        if (!byDate[dateKey]) byDate[dateKey] = [];
+        byDate[dateKey].push({ o, b, index });
+      }
+    });
+  });
+  const dates = Object.keys(byDate).sort((a,b) => a === 'Без даты' ? 1 : b === 'Без даты' ? -1 : a.localeCompare(b));
   if (!dates.length) { wrap.innerHTML = '<div class="empty-state"><span class="emoji">🚚</span>Доставок пока нет.</div>'; return; }
   dates.forEach(d => {
     byDate[d].sort((a, b) => (a.b.time || '99:99').localeCompare(b.b.time || '99:99'));
     const block = document.createElement('div'); block.className = 'date-block';
-    block.innerHTML = `<h3>${escHtml(formatDateForDisplay(d))}</h3><div class="squares-grid"></div>`;
-    const grid = block.querySelector('.squares-grid'); const seen = new Set();
-    byDate[d].forEach(({ o, b }) => { const key = o.id + '_' + (b.time || ''); if (seen.has(key)) return; seen.add(key); grid.appendChild(makeSquareEl(o, b.time || '--', 'delivery')); });
+    block.innerHTML = `<h3>${escHtml(d === 'Без даты' ? d : formatDateForDisplay(d))}</h3><div class="squares-grid"></div>`;
+    const grid = block.querySelector('.squares-grid');
+    byDate[d].forEach(({ o, b, index }) => {
+      const details = [b.time || 'Время не указано', b.address || 'Адрес не указан'].join(' · ');
+      const sq = makeSquareEl(o, details, 'delivery');
+      sq.title = 'Букет ' + (index + 1) + (b.address ? ' — ' + b.address : '');
+      grid.appendChild(sq);
+    });
     wrap.appendChild(block);
   });
 }
+
 // -------------------------------------------------------------------
 // ЛОГИКА ДЛЯ EXCEL — 3 ЛИСТА: «Учёт», «Сводка по сортам», «Доставка»
 // -------------------------------------------------------------------
@@ -973,7 +1522,7 @@ function usedSortQty(sortId) {
   Object.values(State.orders).forEach(o => {
     (o.bouquets || []).forEach(b => {
       (b.sorts || []).forEach(sr => {
-        if (sr.sortId === sortId) used += Number(sr.qty) || 0;
+        if (sr.sortId === sortId) used += (Number(sr.qty) || 0) * (Number(b.qty) || 1);
       });
     });
   });
@@ -1079,27 +1628,33 @@ function buildSortsSummaryRows() {
     const total = Number(s.total) || 0;
     const defect = Number(s.defect) || 0;
     const used = usedSortQty(s.id);
-    const remain = Math.max(0, total - defect - used);
+    const remain = total - defect - used;
     rows.push({ 'Сорт': s.name || '—', 'Всего': total, 'Использовано': used, 'Остаток': remain });
   });
   return rows;
 }
 
 function buildDeliveryRows() {
-  const byDate = {};
+  const rows = [];
   Object.values(State.orders).forEach(o => {
-    (o.bouquets || []).forEach(b => {
-      if (b.delivery === 'yes' && b.date) {
-        if (!byDate[b.date]) byDate[b.date] = new Set();
-        byDate[b.date].add(String(o.orderNumber));
+    (o.bouquets || []).forEach((b, index) => {
+      if (b.delivery === 'yes') {
+        rows.push({
+          _dateSort: b.date || '9999-99-99',
+          'Дата': b.date ? formatDateForDisplay(b.date) : 'Не указана',
+          'Время': b.time || '—',
+          'Заказ': String(o.orderNumber || '—'),
+          'Клиент': o.fio || '—',
+          'Телефон': o.phone || '—',
+          'Адрес': b.address || '—',
+          'Букет': index + 1,
+          'Количество': Number(b.qty) || 1
+        });
       }
     });
   });
-  const dates = Object.keys(byDate).sort();
-  return dates.map(d => ({
-    'Дата': formatDateForDisplay(d),
-    'Заказы (с доставкой)': Array.from(byDate[d]).sort((a, b) => cmpOrderNum(a, b)).join(', ')
-  }));
+  rows.sort((a,b) => a._dateSort.localeCompare(b._dateSort) || String(a['Время']).localeCompare(String(b['Время'])) || cmpOrderNum(a['Заказ'], b['Заказ']));
+  return rows.map(({ _dateSort, ...row }) => row);
 }
 
 function buildExcelData() { return buildAccountingSheet(); }
@@ -1161,7 +1716,7 @@ function renderExcel() {
         body.appendChild(trr);
       });
     } else {
-      body.innerHTML = '<tr><td colspan="2" class="text-muted">Доставок пока нет.</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" class="text-muted">Доставок пока нет.</td></tr>';  
     }
   }
 }
@@ -1235,7 +1790,7 @@ XLSX.utils.book_append_sheet(wb, ws, 'Учёт');
   XLSX.utils.book_append_sheet(wb, ws2, 'Сводка по сортам');
 
   const ws3 = XLSX.utils.json_to_sheet(buildDeliveryRows());
-  ws3['!cols'] = [{ wch: 14 }, { wch: 60 }];
+  ws3['!cols'] = [{ wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 24 }, { wch: 18 }, { wch: 42 }, { wch: 10 }, { wch: 12 }];
   Object.keys(ws3).forEach(cell => {
     if (cell[0] !== '!') { 
       if (!ws3[cell].s) ws3[cell].s = {}; 
@@ -1308,33 +1863,60 @@ async function checkConnection() {
   runPing();
 }
 async function backupSave() {
-  Modal.pin(async () => {
-    const data = { version: 1, ts: now(), orders: State.orders, sorts: State.sorts };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const fname = 'tulips_backup_' + dateKey(now()) + '.json'; const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = fname; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    await logAction('Создана резервная копия: ' + fname); toast('Резервная копия сохранена', 'success');
-  }, 'PIN для сохранения');
+  if (State.online && State.firebaseReady && State.pendingCount) await Queue.process();
+  const data = {
+    format: 'tulips-shared-backup', version: 2, ts: now(),
+    orders: deepClone(State.orders), sorts: deepClone(State.sorts),
+    settings: deepClone(State.settings), activityLog: deepClone(State.actionLog), snapshots: deepClone(State.snapshots)
+    // Фото намеренно не включаются: они остаются только в IndexedDB этого устройства.
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const fname = 'tulips_backup_' + dateKey(now()) + '.json';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = fname; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  await logAction('Создана резервная копия: ' + fname);
+  toast(State.pendingCount ? 'Копия сохранена; часть изменений ещё ожидает синхронизации' : 'Резервная копия сохранена', State.pendingCount ? 'warn' : 'success', 4500);
+}
+function validateBackup(data) {
+  if (!isPlainObject(data) || !isPlainObject(data.orders) || !isPlainObject(data.sorts)) throw new Error('Неверный формат резервной копии');
+  for (const id of Object.keys(data.orders)) if (!validDbKey(id)) throw new Error('В файле найден недопустимый ID заказа');
+  for (const id of Object.keys(data.sorts)) if (!validDbKey(id)) throw new Error('В файле найден недопустимый ID сорта');
+  const orders = normalizeOrders(data.orders);
+  const sorts = normalizeSorts(data.sorts);
+  if (Object.keys(orders).length !== Object.keys(data.orders).length || Object.keys(sorts).length !== Object.keys(data.sorts).length) throw new Error('В резервной копии есть повреждённые записи');
+  const orderNumbers = [];
+  Object.values(orders).forEach(o => { const n = String(o.orderNumber || ''); if (n && orderNumbers.some(existing => sameOrderNumber(existing, n))) throw new Error('В резервной копии повторяется номер заказа: ' + n); if (n) orderNumbers.push(n); });
+  const settings = normalizeSettings(data.settings || State.settings);
+  const rawActivity = Array.isArray(data.activityLog) ? data.activityLog : (State.actionLog || []);
+  const activityLog = rawActivity.filter(x => isPlainObject(x) && typeof x.msg === 'string').slice(0,500).map(x => ({ ...x, id: validDbKey(String(x.id || '')) ? String(x.id) : uid(), by: x.by || CLIENT_ID }));
+  const rawSnapshots = Array.isArray(data.snapshots) ? data.snapshots : (State.snapshots || []);
+  const snapshots = rawSnapshots.filter(x => isPlainObject(x) && isPlainObject(x.orders) && isPlainObject(x.sorts)).slice(0,20).map(x => ({ ...x, id: validDbKey(String(x.id || '')) ? String(x.id) : 'legacy_' + uid(), orders: normalizeOrders(x.orders), sorts: normalizeSorts(x.sorts), settings: normalizeSettings(x.settings || settings), ts: Number(x.ts) || now() }));
+  return { orders, sorts, settings, activityLog, snapshots, ts: Number(data.ts) || now() };
 }
 async function backupLoad() {
-  Modal.pin(() => {
-    const input = document.createElement('input'); input.type = 'file'; input.accept = 'application/json,.json';
-    input.onchange = async () => {
-      const file = input.files[0]; if (!file) return;
-      try {
-        const text = await file.text(); const data = JSON.parse(text);
-        if (!data.orders || !data.sorts) throw new Error('Неверный формат');
-        Modal.confirm('Загрузить данные из файла? Текущие данные будут заменены.', async () => {
-          State.orders = data.orders; State.sorts = data.sorts;
-          for (const [id, o] of Object.entries(State.orders)) await Queue.push({ type: 'setOrder', id, data: o });
-          for (const [id, s] of Object.entries(State.sorts)) await Queue.push({ type: 'setSort', id, data: s });
-          await logAction('Загружена резервная копия от ' + fmtDateTime(data.ts)); toast('Данные загружены', 'success'); renderCurrentSection();
-        });
-      } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
-    };
-    input.click();
-  }, 'PIN для загрузки');
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'application/json,.json';
+  input.onchange = async () => {
+    const file = input.files[0]; if (!file) return;
+    try {
+      if (file.size > 25 * 1024 * 1024) throw new Error('Файл резервной копии слишком большой (максимум 25 МБ)');
+      const data = validateBackup(JSON.parse(await file.text()));
+      const summary = 'В файле: ' + Object.keys(data.orders).length + ' заказов, ' + Object.keys(data.sorts).length + ' сортов. Текущие общие данные будут полностью заменены. Локальные фотографии на этом устройстве останутся без изменений.';
+      Modal.confirm(summary + '\nПродолжить восстановление?', safeClick(async () => {
+        const previous = { orders: deepClone(State.orders), sorts: deepClone(State.sorts), settings: deepClone(State.settings) };
+        await Queue.clearAndPush({ type: 'replaceAll', id: uid(), orders: data.orders, sorts: data.sorts, settings: data.settings, activityLog: data.activityLog, snapshots: data.snapshots, previous, targetTs: data.ts });
+        await logAction('Загружена резервная копия от ' + fmtDateTime(data.ts));
+        await makeSnapshot();
+        if (State.online && State.firebaseReady) await Queue.process();
+        toast(State.pendingCount ? 'Восстановление сохранено локально и ожидает синхронизации' : 'Данные полностью восстановлены', State.pendingCount ? 'warn' : 'success', 5000);
+        renderCurrentSection();
+      }));
+    } catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+  };
+  input.click();
 }
+
 function switchSection(name) {
   State.currentSection = name;
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
@@ -1383,14 +1965,31 @@ function openFilters() {
   };
 }
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme); State.settings.theme = theme; localStorage.setItem('theme', theme);
+function applyTheme(theme, sync = true) {
+  theme = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', theme);
+  State.settings.theme = theme; localStorage.setItem('theme', theme);
   document.querySelectorAll('#theme-seg button').forEach(b => b.classList.toggle('active', b.dataset.themeVal === theme));
   const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.setAttribute('content', theme === 'dark' ? '#12161d' : '#ffffff');
+  if (sync && State.firebaseReady) queueSettingsUpdate({ theme });
 }
-function applyFont(font) {
-  document.documentElement.setAttribute('data-font', font); State.settings.font = font; localStorage.setItem('font', font);
+function applyFont(font, sync = true) {
+  font = ['s','m','l'].includes(font) ? font : 'm';
+  document.documentElement.setAttribute('data-font', font);
+  State.settings.font = font; localStorage.setItem('font', font);
   document.querySelectorAll('#font-seg button').forEach(b => b.classList.toggle('active', b.dataset.fontVal === font));
+  if (sync && State.firebaseReady) queueSettingsUpdate({ font });
+}
+async function queueSettingsUpdate(patch) {
+  const expectedVersion = Number(State.settings._version) || 0;
+  const data = { ...State.settings, ...patch, _version: expectedVersion + 1, _updatedBy: CLIENT_ID, updatedAt: now() };
+  State.settings = data;
+  const actionId = uid(), snapshotId = uid();
+  await Queue.batch(async () => {
+    await Queue.push({ type: 'setSettings', id: 'global', data, expectedVersion, actionId, snapshotId }, true);
+    await logAction('Изменены общие настройки приложения', actionId, true);
+    await makeSnapshot(snapshotId, true);
+  });
 }
 
 function openOrderViewer(orderId) {
@@ -1412,7 +2011,7 @@ function openOrderViewer(orderId) {
       const first = bouquets[0];
       const allSameDate = bouquets.every(b => b.date === first.date && b.time === first.time);
       if (allSameDate) {
-        footerDateHtml = `📅 ${first.date ? formatDateForDisplay(first.date) : '--'} <br> ⏰ ${first.time ? first.time : '--'}`;
+        footerDateHtml = `📅 ${first.date ? escHtml(formatDateForDisplay(first.date)) : '--'} <br> ⏰ ${first.time ? escHtml(first.time) : '--'}`;
       } else {
         footerDateHtml = `📅 Разные даты (указаны в букетах)`;
       }
@@ -1447,6 +2046,7 @@ function openOrderViewer(orderId) {
         🚚 Доставка: ${orderNeedsDelivery(currentOrder) ? 'Да' : 'Нет'} <br>
         ${addressStr ? `📍 Адрес: <a href="#" class="map-link" style="color:var(--info);text-decoration:underline;">${escHtml(addressStr)}</a><br>` : ''}
         💰 Сумма: ${escHtml(String(currentOrder.sum || '--'))}
+        ${currentOrder.email ? '<br>✉️ Email: ' + escHtml(currentOrder.email) : ''}
         ${contactSourceHtml}
       </div>
       <div class="status-row" style="display:grid;grid-template-columns:repeat(3, 1fr);gap:4px;margin-top:8px;">
@@ -1460,7 +2060,7 @@ function openOrderViewer(orderId) {
     body.querySelector('.msg-btn.tg').onclick = safeClick((e) => { e.stopPropagation(); openTg(phoneDigitsStr); });
     body.querySelector('.msg-btn.vk').onclick = safeClick((e) => { e.stopPropagation(); openVk(); });
     body.querySelector('.msg-btn.max').onclick = safeClick((e) => { e.stopPropagation(); openMax(phoneDigitsStr); });
-    body.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(phoneDigitsStr); });
+    body.querySelector('.msg-btn.mail').onclick = safeClick((e) => { e.stopPropagation(); openMail(currentOrder.email || ''); });
     
     const mapLink = body.querySelector('.map-link');
     if (mapLink) mapLink.onclick = safeClick((e) => { e.preventDefault(); e.stopPropagation(); openMap(addressStr); });
@@ -1499,17 +2099,89 @@ function openOrderViewer(orderId) {
 
 function emptyBouquet() { return { qty: 1, packaging: 'Корейская', sorts: [], date: '', time: '', delivery: 'no', address: '', assembled: 'no', issued: 'no', paid: 'no' }; }
 async function nextOrderNumber() {
-  let max = 0; Object.values(State.orders).forEach(o => { const n = parseOrderNum(o.orderNumber); if (n > max) max = n; });
-  return max + 1;
+  if (State.firebaseReady && State.online) {
+    try { return await allocateServerOrderNumber(); }
+    catch (e) { console.warn('Не удалось получить номер с сервера, будет временный номер', e); }
+  }
+  return 'ОФ-' + CLIENT_ID.slice(-4) + '-' + Date.now().toString(36).slice(-5);
 }
 async function checkCollision(orderNumber, myId) {
-  const conflict = Object.values(State.orders).find(o => o.id !== myId && parseOrderNum(o.orderNumber) === parseOrderNum(orderNumber));
-  if (conflict) {
-    let suffix = 1;
-    while (Object.values(State.orders).some(o => parseOrderNum(o.orderNumber) === parseOrderNum(orderNumber + '.' + suffix))) suffix++;
-    return String(orderNumber) + '.' + suffix;
+  const conflict = Object.values(State.orders).find(o => o.id !== myId && String(o.orderNumber) === String(orderNumber));
+  if (!conflict) return String(orderNumber);
+  return uniqueOrderNumber(orderNumber, State.orders);
+}
+async function commitExistingOrder(orderId, data, baseVersion, message, checkNumberUnique = false, checkInventory = false, allowShortage = false) {
+  const latest = State.orders[orderId];
+  if (!latest) { toast('Заказ был удалён другим пользователем', 'warn'); return false; }
+  let expectedVersion = Number(baseVersion) || 0;
+  const latestVersion = Number(latest._version) || 0;
+  if (latestVersion !== expectedVersion) {
+    if (!await confirmAsync('Этот заказ изменён на другом устройстве после открытия формы. Перезаписать его данными с этого устройства?')) return false;
+    expectedVersion = latestVersion;
   }
-  return String(orderNumber);
+  const record = { ...deepClone(data), id: orderId, _version: expectedVersion + 1, _updatedBy: CLIENT_ID, updatedAt: now() };
+  State.orders[orderId] = record;
+  const actionId = uid(), snapshotId = uid();
+  await Queue.batch(async () => {
+    await Queue.push({ type: 'setOrder', id: orderId, data: record, expectedVersion, checkNumberUnique, checkInventory, allowShortage, actionId, snapshotId }, true);
+    await logAction(message, actionId, true);
+    await makeSnapshot(snapshotId, true);
+  });
+  return true;
+}
+async function commitNewOrder(data, allowShortage = false) {
+  const id = uid();
+  const record = { ...deepClone(data), id, createdAt: now(), createdBy: CLIENT_ID, updatedAt: now(), _version: 1, _updatedBy: CLIENT_ID };
+  State.orders[id] = record;
+  const actionId = uid(), snapshotId = uid();
+  await Queue.batch(async () => {
+    await Queue.push({ type: 'setOrder', id, data: record, expectedVersion: 0, isCreate: true, checkNumberUnique: true, checkInventory: true, allowShortage, actionId, snapshotId }, true);
+    await logAction('Создан заказ №' + record.orderNumber, actionId, true);
+    await makeSnapshot(snapshotId, true);
+  });
+  return id;
+}
+function getOrderSortUsage(order) {
+  const usage = {};
+  (order?.bouquets || []).forEach(b => (b.sorts || []).forEach(sr => {
+    if (!sr.sortId) return;
+    usage[sr.sortId] = (usage[sr.sortId] || 0) + (Number(sr.qty) || 0) * (Number(b.qty) || 1);
+  }));
+  return usage;
+}
+function getInventoryShortagesFromMaps(orderMap, sortMap, targetId, newOrder) {
+  const requested = getOrderSortUsage(newOrder), usedByOthers = {};
+  Object.entries(orderMap || {}).forEach(([id, order]) => {
+    if (id === targetId) return;
+    const usage = getOrderSortUsage(order);
+    Object.entries(usage).forEach(([sortId, qty]) => { usedByOthers[sortId] = (usedByOthers[sortId] || 0) + qty; });
+  });
+  const shortages = [];
+  Object.entries(requested).forEach(([sortId, qty]) => {
+    const sort = sortMap?.[sortId];
+    if (!sort) { shortages.push({ name: 'Удалённый сорт', requested: qty, available: 0, deficit: qty }); return; }
+    const available = (Number(sort.total) || 0) - (Number(sort.defect) || 0) - (usedByOthers[sortId] || 0);
+    if (qty > available) shortages.push({ name: sort.name, requested: qty, available: Math.max(0, available), deficit: qty - available });
+  });
+  return shortages;
+}
+function sameSortUsage(a, b) {
+  const aa = getOrderSortUsage(a), bb = getOrderSortUsage(b);
+  const keys = [...new Set([...Object.keys(aa), ...Object.keys(bb)])].sort();
+  return keys.every(k => (aa[k] || 0) === (bb[k] || 0));
+}
+function getInventoryShortages(newOrder, oldOrder) {
+  const requested = getOrderSortUsage(newOrder);
+  const previous = getOrderSortUsage(oldOrder);
+  const shortages = [];
+  Object.entries(requested).forEach(([sortId, qty]) => {
+    const sort = State.sorts[sortId];
+    if (!sort) { shortages.push({ name: 'Удалённый сорт', requested: qty, available: 0 }); return; }
+    const usedByOthers = sortUsageQty(sortId) - (previous[sortId] || 0);
+    const available = (Number(sort.total) || 0) - (Number(sort.defect) || 0) - usedByOthers;
+    if (qty > available) shortages.push({ name: sort.name, requested: qty, available: Math.max(0, available), deficit: qty - available });
+  });
+  return shortages;
 }
 
 function pickNumber(current, onPick) {
@@ -1579,6 +2251,7 @@ function pickTime(current, onPick) {
 function openOrderEditor(orderId) {
   const isNew = !orderId;
   let o;
+  let baseVersion = 0;
   if (isNew) {
     o = { orderNumber: null, fio: '', phone: '', bouquets: [emptyBouquet()], sum: '', contactSource: '' };
   } else {
@@ -1592,6 +2265,7 @@ function openOrderEditor(orderId) {
       if (o.bouquets) o.bouquets = o.bouquets.map(b => Object.assign({}, b));
     }
     o.id = orderId;
+    baseVersion = Number(src._version) || 0;
   }
   
   if (!o.bouquets || !Array.isArray(o.bouquets) || o.bouquets.length === 0) o.bouquets = [emptyBouquet()];
@@ -1616,6 +2290,9 @@ function openOrderEditor(orderId) {
   const phEl = document.createElement('div'); phEl.className = 'form-group';
   phEl.innerHTML = `<label>Телефон</label><input type="tel" id="ord-phone" value="${escHtml(o.phone || '')}" placeholder="+7 900 000-00-00">`;
   body.appendChild(phEl);
+  const emailEl = document.createElement('div'); emailEl.className = 'form-group';
+  emailEl.innerHTML = `<label>Email (необязательно)</label><input type="email" id="ord-email" value="${escHtml(o.email || '')}" placeholder="client@example.com">`;
+  body.appendChild(emailEl);
   const bouquetsWrap = document.createElement('div'); bouquetsWrap.id = 'bouquets-wrap'; body.appendChild(bouquetsWrap);
   const addBouquetBtn = document.createElement('button'); addBouquetBtn.className = 'btn'; addBouquetBtn.textContent = '➕ Букет';
   addBouquetBtn.onclick = safeClick(() => { o.bouquets.push(emptyBouquet()); renderBouquets(); });
@@ -1632,7 +2309,7 @@ function openOrderEditor(orderId) {
   contactEl.innerHTML = `
     <label>Где связывались</label>
     <button type="button" id="ord-contact-source-btn" class="btn" style="width:100%;justify-content:space-between;">
-      <span id="ord-contact-source-text">${currentContact || '-- выберите --'}</span>
+      <span id="ord-contact-source-text">${escHtml(currentContact || '-- выберите --')}</span>
       <span style="opacity:.6">▼</span>
     </button>
   `;
@@ -1666,7 +2343,7 @@ function openOrderEditor(orderId) {
         <div class="form-group"><label>Упаковка</label><div class="toggle-group" data-packaging><button data-val="Корейская">Корейская</button><button data-val="Прозрачная">Прозрачная</button><button data-val="Пачка">Пачка</button></div></div>
         <div class="form-group"><label>Сорта</label><div class="sorts-list" data-sorts-list></div><button class="btn mt-8" data-add-sort>➕ Сорт</button></div>
         <div class="form-group"><label>Дата</label><input type="date" data-date value="${escHtml(b.date || '')}"></div>
-        <div class="form-group"><label>Время</label><button class="btn" data-time-btn style="width:100%;justify-content:space-between;"><span data-time-val>${b.time || '--'}</span><span style="opacity:.6">▼</span></button></div>
+        <div class="form-group"><label>Время</label><button class="btn" data-time-btn style="width:100%;justify-content:space-between;"><span data-time-val>${escHtml(b.time || '--')}</span><span style="opacity:.6">▼</span></button></div>
         <div class="form-group"><label>Доставка</label><div class="toggle-group" data-delivery><button data-val="no" class="${b.delivery === 'no' ? 'active' : ''}">Нет</button><button data-val="yes" class="${b.delivery === 'yes' ? 'active' : ''}">Да</button></div></div>
         ${b.delivery === 'yes' ? `<div class="form-group"><label>Адрес</label><input type="text" data-address value="${escHtml(b.address || '')}" placeholder="ул. ..."></div>` : ''}
       `;
@@ -1688,7 +2365,7 @@ function openOrderEditor(orderId) {
           const emptyOpt = document.createElement('option'); emptyOpt.value = ''; emptyOpt.textContent = '-- выберите сорт --';
           if (!sr.sortId) emptyOpt.selected = true;
           sel.appendChild(emptyOpt);
-          Object.entries(State.sorts).forEach(([sid, s]) => { const opt = document.createElement('option'); opt.value = sid; opt.textContent = s.name; if (sr.sortId === sid) opt.selected = true; sel.appendChild(opt); });
+          Object.entries(State.sorts).forEach(([sid, s]) => { if (s.archived && sr.sortId !== sid) return; const opt = document.createElement('option'); opt.value = sid; opt.textContent = s.name + (s.archived ? ' (архив)' : ''); if (sr.sortId === sid) opt.selected = true; sel.appendChild(opt); });
           sel.onchange = () => { sr.sortId = sel.value; };
           const qty = document.createElement('input'); qty.type = 'number'; qty.min = 0;
           qty.value = (sr.qty === 0 || sr.qty === '0') ? '' : sr.qty; 
@@ -1719,85 +2396,101 @@ function openOrderEditor(orderId) {
   cancel.onclick = () => m.close();
   
   save.onclick = safeClick(async () => {
-    o.fio = body.querySelector('#ord-fio').value.trim(); 
-    o.phone = body.querySelector('#ord-phone').value.trim(); 
+    o.fio = body.querySelector('#ord-fio').value.trim();
+    o.phone = body.querySelector('#ord-phone').value.trim();
+    o.email = body.querySelector('#ord-email').value.trim();
     o.sum = body.querySelector('#ord-sum').value.trim();
     o.contactSource = currentContact;
-    
     if (!o.fio) return toast('Введите ФИО', 'warn');
-    
+    if (o.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(o.email)) return toast('Проверьте адрес электронной почты', 'warn');
+
     const newBouquets = [];
-    o.bouquets.forEach(b => {
-      const count = b.qty || 1;
+    for (const b of o.bouquets) {
+      const count = Number(b.qty) || 1;
+      if (!Number.isInteger(count) || count < 1 || count > 1000) return toast('Количество букетов должно быть от 1 до 1000', 'warn');
       for (let i = 0; i < count; i++) {
-        const clone = deepClone(b); clone.qty = 1; newBouquets.push(clone);
+        const clone = deepClone(b); clone.qty = 1;
+        clone.sorts = (clone.sorts || []).filter(sr => sr.sortId && Number(sr.qty) > 0);
+        if (clone.sorts.some(sr => !Number.isInteger(Number(sr.qty)) || Number(sr.qty) < 1)) return toast('Количество цветов в составе должно быть целым числом больше нуля', 'warn');
+        newBouquets.push(clone);
       }
-    });
+    }
+    if (!newBouquets.length) return toast('Добавьте хотя бы один букет', 'warn');
     o.bouquets = newBouquets;
-    o.bouquets.forEach(b => { b.sorts = (b.sorts || []).filter(s => s.sortId && s.qty > 0); });
-    
+
     const inputNum = body.querySelector('#ord-num').value.trim();
-    
-    if (isNew) {
-      let finalNum = inputNum;
-      if (!finalNum) finalNum = await nextOrderNumber();
-      const checkedNum = await checkCollision(finalNum, null);
-      if (String(checkedNum) !== String(finalNum)) {
-        const notifId = uid(); const text = 'Произошла накладка: заказ получил номер ' + checkedNum + '. Проверьте заказы.';
-        await Queue.push({ type: 'notify', id: notifId, data: { text, to: [CLIENT_ID], ts: now(), seenBy: {} } });
-        toast(text, 'warn', 6000);
-      }
-      o.orderNumber = checkedNum; o.id = uid(); o.createdAt = now(); o.createdBy = CLIENT_ID; 
-      State.orders[o.id] = o; await Queue.push({ type: 'setOrder', id: o.id, data: o }); await logAction('Создан заказ №' + o.orderNumber); await makeSnapshot();
-      m.close(); renderCurrentSection(); toast('Сохранено', 'success');
-    } else {
-      if (inputNum && inputNum !== String(o.orderNumber)) {
-        Modal.confirm('Вы уверены, что хотите изменить номер заказа?', async () => {
-          o.orderNumber = inputNum; o.updatedAt = now();
-          State.orders[orderId] = o; await Queue.push({ type: 'setOrder', id: orderId, data: o }); await logAction('Изменён заказ №' + o.orderNumber); await makeSnapshot();
-          m.close(); renderCurrentSection(); toast('Сохранено', 'success');
-        });
+    const originalOrderNumber = isNew ? '' : String(o.orderNumber);
+    const oldOrder = isNew ? null : State.orders[orderId];
+    const shortages = getInventoryShortages(o, oldOrder);
+    let allowShortage = false;
+    if (shortages.length) {
+      const detail = shortages.map(x => x.name + ': нужно ' + x.requested + ', доступно ' + x.available + (x.deficit > 0 ? ', не хватает ' + x.deficit : '')).join('\n');
+      if (!await confirmAsync('Недостаточно остатков для этого заказа:\n' + detail + '\n\nСохранить заказ всё равно? Дефицит будет виден в остатках.')) return;
+      allowShortage = true;
+    }
+
+    const persist = async () => {
+      if (isNew) {
+        o.orderNumber = inputNum || await nextOrderNumber();
+        o.createdAt = now(); o.createdBy = CLIENT_ID;
+        await commitNewOrder(o, allowShortage);
       } else {
-        o.updatedAt = now();
-        State.orders[orderId] = o; await Queue.push({ type: 'setOrder', id: orderId, data: o }); await logAction('Изменён заказ №' + o.orderNumber); await makeSnapshot();
-        m.close(); renderCurrentSection(); toast('Сохранено', 'success');
+        const changedNumber = !!inputNum && inputNum !== originalOrderNumber;
+        if (changedNumber) o.orderNumber = inputNum;
+        const compositionChanged = !sameSortUsage(oldOrder, o);
+        const ok = await commitExistingOrder(orderId, o, baseVersion, 'Изменён заказ №' + o.orderNumber, changedNumber, compositionChanged, allowShortage);
+        if (!ok) return;
       }
+      m.close(); renderCurrentSection(); toast('Сохранено', 'success');
+    };
+    if (!isNew && inputNum && inputNum !== originalOrderNumber) {
+      Modal.confirm('Вы уверены, что хотите изменить номер заказа?', safeClick(persist));
+    } else {
+      await persist();
     }
   });
 }
 
 async function deleteOrder(orderId) {
   const o = State.orders[orderId]; if (!o) return;
+  const expectedVersion = Number(o._version) || 0;
   Modal.confirm('Вы уверены, что хотите удалить заказ №' + o.orderNumber + '?', safeClick(async () => {
-    delete State.orders[orderId]; await Queue.push({ type: 'delOrder', id: orderId }); await logAction('Удалён заказ №' + o.orderNumber); await makeSnapshot(); renderCurrentSection(); toast('Удалено', 'success');
+    delete State.orders[orderId];
+    const actionId = uid(), snapshotId = uid();
+    await Queue.batch(async () => {
+      await Queue.push({ type: 'delOrder', id: orderId, expectedVersion, actionId, snapshotId }, true);
+      await logAction('Удалён заказ №' + o.orderNumber, actionId, true); await makeSnapshot(snapshotId, true);
+    });
+    renderCurrentSection(); toast('Удаление отправлено', 'success');
   }));
 }
 
 async function handleStatusClick(orderId, statusKey) {
-  const o = State.orders[orderId]; if (!o) return;
+  const current = State.orders[orderId]; if (!current) return;
+  const baseVersion = Number(current._version) || 0;
+  const o = deepClone(current);
   const bouquets = o.bouquets || [];
   if (bouquets.length === 1) {
-    const cur = bouquets[0][statusKey] || 'no'; const next = cur === 'no' ? 'yes' : 'no';
-    bouquets[0][statusKey] = next; o.updatedAt = now(); State.orders[orderId] = o;
-    await Queue.push({ type: 'setOrder', id: orderId, data: o }); await logAction('Статус «' + statusLabel(statusKey) + '» заказа №' + o.orderNumber + ': ' + (next === 'yes' ? 'да' : 'нет'));
-    renderCurrentSection(); return;
+    const cur = bouquets[0][statusKey] || 'no';
+    const next = cur === 'no' ? 'yes' : 'no';
+    bouquets[0][statusKey] = next;
+    const ok = await commitExistingOrder(orderId, o, baseVersion, 'Статус «' + statusLabel(statusKey) + '» заказа №' + o.orderNumber + ': ' + (next === 'yes' ? 'да' : 'нет'));
+    if (ok) renderCurrentSection();
+    return;
   }
-  
+
   return new Promise((resolve) => {
     const body = document.createElement('div');
     body.innerHTML = `<p>Отметьте нужные букеты для статуса «${statusLabel(statusKey)}»:</p>`;
     const list = document.createElement('div'); list.className = 'choice-list';
-    
     const checkboxes = bouquets.map((b, i) => {
-      const isChecked = (b[statusKey] === 'yes');
       const lbl = document.createElement('label');
       lbl.style.cssText = 'display:flex;align-items:center;gap:8px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);cursor:pointer;font-size:var(--font-size);';
-      lbl.innerHTML = `<input type="checkbox" style="width:20px;height:20px;" ${isChecked ? 'checked' : ''}> Букет ${i + 1}`;
+      lbl.innerHTML = `<input type="checkbox" style="width:20px;height:20px;" ${b[statusKey] === 'yes' ? 'checked' : ''}> Букет ${i + 1}`;
       list.appendChild(lbl);
       return { idx: i, input: lbl.querySelector('input') };
     });
     body.appendChild(list);
-
     const footer = document.createElement('div');
     footer.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;width:100%;flex-wrap:wrap;';
     const btnAll = document.createElement('button'); btnAll.className = 'btn'; btnAll.textContent = 'Выбрать все';
@@ -1805,27 +2498,20 @@ async function handleStatusClick(orderId, statusKey) {
     const cancelBtn = document.createElement('button'); cancelBtn.className = 'btn'; cancelBtn.textContent = 'Отмена';
     const okBtn = document.createElement('button'); okBtn.className = 'btn primary'; okBtn.textContent = 'ОК';
     footer.append(btnAll, btnNone, cancelBtn, okBtn);
-
-    const m = Modal.open({ 
-      title: 'Статус «' + statusLabel(statusKey) + '»', 
-      body, footer,
-      onClose: () => resolve()
-    });
+    const m = Modal.open({ title: 'Статус «' + statusLabel(statusKey) + '»', body, footer, onClose: () => resolve() });
     btnAll.onclick = () => checkboxes.forEach(({ input }) => input.checked = true);
     btnNone.onclick = () => checkboxes.forEach(({ input }) => input.checked = false);
     cancelBtn.onclick = () => m.close();
     okBtn.onclick = safeClick(async () => {
-      checkboxes.forEach(({ idx, input }) => { bouquets[idx][statusKey] = input.checked ? 'yes' : 'no'; });
-      o.updatedAt = now(); State.orders[orderId] = o;
-      await Queue.push({ type: 'setOrder', id: orderId, data: o });
-      await logAction('Статус «' + statusLabel(statusKey) + '» заказа №' + o.orderNumber + ' обновлён');
+      checkboxes.forEach(({ idx, input }) => { o.bouquets[idx][statusKey] = input.checked ? 'yes' : 'no'; });
+      const ok = await commitExistingOrder(orderId, o, baseVersion, 'Статус «' + statusLabel(statusKey) + '» заказа №' + o.orderNumber + ' обновлён');
       m.close();
-      renderCurrentSection();
-      renderAccounting();
+      if (ok) { renderCurrentSection(); renderAccounting(); }
       resolve();
     });
   });
 }
+
 function statusLabel(key) { return { assembled: 'Собран', issued: 'Выдан', paid: 'Оплачен' }[key] || key; }
 
 function renderSynclog() {
@@ -1838,26 +2524,29 @@ function renderActionlog() {
   wrap.innerHTML = ''; if (!State.actionLog.length) { wrap.innerHTML = '<div class="empty-state"><span class="emoji">🕓</span>Действий пока не было.</div>'; return; }
   State.actionLog.forEach(l => {
     const li = document.createElement('li'); li.className = 'log-item clickable';
-    li.innerHTML = `<span class="log-msg">${escHtml(l.msg)}</span><span class="log-time">${fmtDateTime(l.ts)}</span>`;
+    const device = l.by ? ' · устройство ' + escHtml(String(l.by).slice(-4)) : '';
+    li.innerHTML = `<span class="log-msg">${escHtml(l.msg)}</span><span class="log-time">${fmtDateTime(l.ts)}${device}</span>`;
     li.onclick = () => confirmRollback(l.ts); wrap.appendChild(li);
   });
 }
 function confirmRollback(targetTs) {
-  Modal.pin(async () => {
-    const snap = State.snapshots.find(s => s.ts <= targetTs) || State.snapshots[State.snapshots.length - 1];
-    if (!snap) return Modal.alert('Снапшот не найден');
-    Modal.confirm('Откатить все данные до ' + fmtDateTime(snap.ts) + '? Это затронет всех пользователей.', async () => {
-      State.orders = deepClone(snap.orders || {}); State.sorts = deepClone(snap.sorts || {});
-      await Queue.push({ type: 'rollback', id: uid(), targetTs: snap.ts, orders: State.orders, sorts: State.sorts });
-      await logAction('Откат до ' + fmtDateTime(snap.ts)); await makeSnapshot(); toast('Откат выполнен', 'success'); renderCurrentSection();
-    });
-  }, 'PIN для отката');
+  const snap = State.snapshots.find(s => s.ts <= targetTs) || State.snapshots[State.snapshots.length - 1];
+  if (!snap) return Modal.alert('Снимок не найден. Возможно, на этом устройстве ещё не загружена общая история.');
+  Modal.confirm('Откатить общие данные до ' + fmtDateTime(snap.ts) + '? Это затронет всех пользователей.', safeClick(async () => {
+    const previous = { orders: deepClone(State.orders), sorts: deepClone(State.sorts), settings: deepClone(State.settings) };
+    State.orders = deepClone(snap.orders || {}); State.sorts = deepClone(snap.sorts || {}); State.settings = normalizeSettings(snap.settings || State.settings);
+    await Queue.push({ type: 'rollback', id: uid(), targetTs: snap.ts, orders: State.orders, sorts: State.sorts, settings: State.settings, previous });
+    await logAction('Откат до ' + fmtDateTime(snap.ts)); await makeSnapshot();
+    toast('Откат поставлен в очередь синхронизации', 'success'); renderCurrentSection();
+  }));
 }
 
 async function init() {
   const theme = localStorage.getItem('theme') || 'light'; const font = localStorage.getItem('font') || 'm';
-  applyTheme(theme); applyFont(font);
   await loadLogs();
+  State.pendingCount = (await Queue.list()).length;
+  await rebuildVisibleData();
+  applyTheme(State.settings.theme || theme, false); applyFont(State.settings.font || font, false);
   window.addEventListener('online', () => { State.online = true; updateSyncIndicator(); toast('Онлайн', 'success'); Queue.trySyncSoon(); });
   window.addEventListener('offline', () => { State.online = false; updateSyncIndicator(); showNetworkErrorToast(); });
   try { await initFirebase(); } catch (e) { console.error(e); toast('Ошибка инициализации Firebase', 'error'); }
@@ -1865,7 +2554,7 @@ async function init() {
   document.getElementById('hamburger').onclick = openMenu;
   document.getElementById('menu-overlay').onclick = closeMenu;
   document.querySelectorAll('.menu-item').forEach(m => { m.onclick = () => switchSection(m.dataset.section); });
-  document.getElementById('btn-manual-sync').onclick = async () => { toast('Синхронизация…'); await Queue.process(); toast('Готово', 'success'); };
+  document.getElementById('btn-manual-sync').onclick = async () => { toast('Синхронизация…'); const ok = await Queue.process(); if (ok) toast('Все изменения синхронизированы', 'success'); else toast('Не все изменения отправлены. Проверьте подключение и статус синхронизации.', 'warn', 5000); };
   document.getElementById('acc-search').oninput = (e) => { State.filters.search = e.target.value; renderAccounting(); };
   document.getElementById('acc-filter-btn').onclick = openFilters;
   document.getElementById('acc-add-btn').onclick = () => openOrderEditor(null);
@@ -1880,7 +2569,7 @@ async function init() {
   document.getElementById('backup-load-btn').onclick = backupLoad;
   const tulip = document.getElementById('tulip-anim'); let tulipColor = 1;
   tulip.onclick = () => { tulip.classList.remove('color-' + tulipColor); tulipColor = (tulipColor % 5) + 1; tulip.classList.add('color-' + tulipColor); };
-  renderAccounting();
+  renderCurrentSection();
   const loader = document.getElementById('overlay-loader'); if (loader) loader.style.display = 'none';
   setTimeout(() => { if (State.pendingCount > 0) Queue.process(); }, 3000);
 }
